@@ -24,9 +24,11 @@ from app.services import transcription_v2
 from app.services import transcription_whisper as transcription_v3
 from app.services.file_service import is_supported, download_audio
 from app.services.audio_service import convert_to_wav
-from app.services.subtitle_service import segments_to_text, segments_to_srt
+from app.services.subtitle_service import segments_to_text, segments_to_srt, WORD_REPLACEMENTS, KHMER_COMPOUNDS, undo_last_rules
+from app.services.usage_service import can_transcribe, increment_usage, get_remaining, is_admin
+from app.services.llm_correction import correct_text
 from app.services.word_timestamp_processor import process_segments
-from app.training.rule_extractor import add_pair
+from app.training.rule_extractor import add_pair, load_pairs
 from app.training.learn_from_audio import find_diffs
 from app.utils.file_utils import cleanup_temp
 from app.utils.logger import setup_logger
@@ -46,6 +48,32 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         f"/v2 — Google STT latest_long\n"
         f"/v3 — Whisper Khmer (experimental)"
     )
+
+
+async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Show bot statistics: rules, pairs, model status."""
+    try:
+        pairs = load_pairs()
+        try:
+            from app.training.learner import stats as model_stats
+            ms = model_stats()
+            model_info = f"Model loaded: {'✅' if ms['model_loaded'] else '❌'}\nModel exists: {'✅' if ms['model_exists'] else '❌'}"
+        except Exception:
+            model_info = "Model: unavailable"
+        engine = context.user_data.get("engine", "v1")
+        engine_label = {"v1": "Google STT", "v2": "Google STT latest", "v3": "Whisper Khmer"}.get(engine, engine)
+        msg = (
+            f"📊 Bot Statistics\n\n"
+            f"Engine: {engine_label}\n"
+            f"Word replacements: {len(WORD_REPLACEMENTS)}\n"
+            f"Khmer compounds: {len(KHMER_COMPOUNDS)}\n"
+            f"Training pairs: {len(pairs)}\n"
+            f"{model_info}"
+        )
+        await update.message.reply_text(msg)
+    except Exception as e:
+        logger.error("stats_command failed: %s", e, exc_info=True)
+        await update.message.reply_text(f"❌ Error: {str(e)[:200]}")
 
 
 async def v1_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -83,6 +111,10 @@ async def handle_audio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     logger.info("User %s sent audio: %s", user.id, file_name)
 
+    if not can_transcribe(user.id):
+        await message.reply_text("⚠️ You have reached your usage limit. Contact admin to reset.")
+        return
+
     temp_audio = None
     temp_wav = None
     start_time = time.time()
@@ -106,10 +138,26 @@ async def handle_audio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             engine_label = "V1 Google STT standard"
 
         is_whisper = engine == "v3"
-
         processing_msg = await message.reply_text(PROCESSING_MESSAGE)
 
-        result = await loop.run_in_executor(None, transcribe_fn, temp_wav)
+        def _make_progress():
+            import asyncio
+            _msg = processing_msg
+            _loop = loop
+            def _cb(current: int, total: int) -> None:
+                try:
+                    asyncio.run_coroutine_threadsafe(
+                        _msg.edit_text(f"{PROCESSING_MESSAGE}\nProcessing chunk {current}/{total}..."),
+                        _loop,
+                    )
+                except Exception:
+                    pass
+            return _cb
+
+        if engine in ("v1", "v2"):
+            result = await loop.run_in_executor(None, transcribe_fn, temp_wav, _make_progress())
+        else:
+            result = await loop.run_in_executor(None, transcribe_fn, temp_wav)
 
         if is_whisper:
             processed = result.segments
@@ -123,12 +171,15 @@ async def handle_audio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         context.user_data["last_stt"] = plain_text
 
         lang_display = get_language_display(result.language)
+        used = increment_usage(user.id)
+        remaining = get_remaining(user.id)
+        usage_str = f"{USAGE_LABEL} ∞" if is_admin(user.id) else f"{USAGE_LABEL} {used}/{used + remaining} ដង"
 
         await processing_msg.edit_text(
             f"{TRANSCRIPTION_HEADER}\n"
             f"{LANGUAGE_LABEL} {lang_display}\n"
             f"{plain_text}\n\n"
-            f"{USAGE_LABEL} 0/0 ដង\n"
+            f"{usage_str}\n"
             f"Engine: {engine_label}"
         )
 
@@ -144,7 +195,7 @@ async def handle_audio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                 f"{SRT_FILE_LABEL} {srt_file_name}\n"
                 f"{SRT_LANGUAGE_LABEL} {lang_display}\n"
                 f"{TIME_LABEL} {elapsed} {TIME_SECONDS}\n"
-                f"{USAGE_LABEL} 0/0 ដង\n"
+                f"{usage_str}\n"
                 f"{BOT_TECH}"
             ),
         )
@@ -205,26 +256,29 @@ async def learn_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
         await update.message.reply_text(msg)
 
-        # Auto-apply new rules
+        # Auto-apply new rules with validation
         new_rules = [d for d in diffs if not d["already_have"]]
         if new_rules:
             await update.message.reply_text(f"🔄 Auto-applying {len(new_rules)} new rules...")
             new_rep = {}
             for d in new_rules:
                 if d["rule_type"] == "WORD_REPLACEMENT":
-                    new_rep[d["key"]] = d["value"]
+                    key = d["key"]
+                    val = d["value"]
+                    if len(val) <= 10 and not (len(key) <= 1 and key.isascii() and len(val) > 1):
+                        new_rep[key] = val
             new_comp = []
             for d in new_rules:
                 if d["rule_type"] == "COMPOUND":
                     words = d["key"]
-                    new_comp.append((words[0], words[1], d["value"]))
+                    merged = d["value"]
+                    word_len = len(words[0]) + len(words[1])
+                    if len(merged) <= 30 and len(merged) <= word_len * 1.5:
+                        new_comp.append((words[0], words[1], merged))
 
             from app.training.auto_learn import apply_rules
             if apply_rules(new_rep, new_comp):
-                await update.message.reply_text(f"✅ Rules applied! Restarting bot to activate...")
-                await asyncio.sleep(2)
-                os.chdir(os.path.join(os.path.dirname(__file__), "..", ".."))
-                os.execvp("python", ["python", "-m", "app.main"])
+                await update.message.reply_text(f"✅ {len(new_rules)} rules applied! Active immediately.")
             else:
                 await update.message.reply_text("❌ Failed to apply rules.")
         else:
@@ -232,6 +286,43 @@ async def learn_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     except Exception as e:
         logger.error("learn_command failed: %s", e, exc_info=True)
         await update.message.reply_text(f"❌ Error: {str(e)[:200]}")
+
+
+async def correct_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Re-process the last STT result through LLM correction."""
+    try:
+        user = update.effective_user
+        last_stt = context.user_data.get("last_stt")
+        if not last_stt:
+            await update.message.reply_text("No previous transcription found. Send an audio file first.")
+            return
+
+        processing_msg = await update.message.reply_text("🔄 Running LLM correction...")
+
+        loop = asyncio.get_event_loop()
+        corrected = await loop.run_in_executor(None, correct_text, last_stt)
+
+        if corrected == last_stt:
+            await processing_msg.edit_text(f"📝 LLM correction unchanged:\n{corrected}")
+        else:
+            await processing_msg.edit_text(
+                f"✏️ LLM Corrected:\n{corrected}\n\n"
+                f"📝 Original STT:\n{last_stt}"
+            )
+
+        context.user_data["last_stt"] = corrected
+
+    except Exception as e:
+        logger.error("correct_command failed: %s", e, exc_info=True)
+        await update.message.reply_text(f"❌ Error: {str(e)[:200]}")
+
+
+async def undo_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Undo the last auto-learned rules."""
+    if undo_last_rules():
+        await update.message.reply_text("↩️ Last rule changes undone. Previous rules restored.")
+    else:
+        await update.message.reply_text("❌ No backup found — nothing to undo.")
 
 
 async def learn_yt_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -331,19 +422,22 @@ async def learn_yt_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             new_rep = {}
             for d in new_rules:
                 if d["rule_type"] == "WORD_REPLACEMENT":
-                    new_rep[d["key"]] = d["value"]
+                    key = d["key"]
+                    val = d["value"]
+                    if len(val) <= 10 and not (len(key) <= 1 and key.isascii() and len(val) > 1):
+                        new_rep[key] = val
             new_comp = []
             for d in new_rules:
                 if d["rule_type"] == "COMPOUND":
                     words = d["key"]
-                    new_comp.append((words[0], words[1], d["value"]))
+                    merged = d["value"]
+                    word_len = len(words[0]) + len(words[1])
+                    if len(merged) <= 30 and len(merged) <= word_len * 1.5:
+                        new_comp.append((words[0], words[1], merged))
 
             from app.training.auto_learn import apply_rules
             if apply_rules(new_rep, new_comp):
-                await msg.edit_text(f"✅ {len(new_rules)} rules applied! Restarting bot...")
-                await asyncio.sleep(1)
-                os.chdir(os.path.join(os.path.dirname(__file__), "..", ".."))
-                os.execvp("python", ["python", "-m", "app.main"])
+                await msg.edit_text(f"✅ {len(new_rules)} rules applied! Active immediately.")
             else:
                 await msg.edit_text("❌ Failed to apply rules.")
 

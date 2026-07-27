@@ -1,3 +1,5 @@
+import json
+import os
 from typing import Any
 
 from app.models.schemas import Segment
@@ -5,177 +7,89 @@ from app.models.schemas import Segment
 MIN_DURATION = 0.060
 ADJUSTMENT_MS = 5
 
-WORD_REPLACEMENTS: dict[str, str] = {
-    "ហ្វេសប៊ុក": "Facebook",
-    "ហ្វេសប៊ុក្ក": "Facebook",
-    "តុក្កតា": "TikTok",
-    "សុខស្រីនាង": "សួស្ដី",
-    "live": "like",
-    "ឡាយ": "like",
-    "ម៉ូត": "ប្រមូល",
-    "អា": "",
-    "អី": "",
-    "apple": "App",
-    "អែប": "App",
-    "app": "App",
-    "video": "វីដេអូ",
-    "server": "Server",
-    "អាំងស្តា": "Instagram",
-    "យូធូប": "YouTube",
-    "វ៉ាត់សាប": "WhatsApp",
-    "តេឡេក្រាម": "Telegram",
-    "ទូរសព្ទ": "ទូរស័ព្ទ",
-    "កម្ដៅ": "ក៏",
-    "ប្ដឹង": "ប្រែ",
-    "ប៉ា": "តើ",
-    "វីឌីអូ": "វីដេអូ",
-    "តាណឹង": "ទេហ្នឹង",
-    "ស្នេហ៍": "ស្នើ",
-    "ប្រែ": "ប្រើ",
-    "delet": "delete",
-    "លោត": "លុប",
-    "គណនេរ": "គណនី",
-    "គណនេ": "គណនី",
-    "សុវិល": "សេវា",
-    "អ": "App",
-    "លីត": "",
-    "អាខោន": "account",
-    "ស្នា": "ស្នើ",
-    "ប្រេងសារ": "ប្រេងសាំង",
-    "រុយ": "Reuters",
-    "បង្អែក": "ពឹងផ្អែក",
-    "អ្នកនាង": "អ្នកទាំងអស់គ្នា",
-    "ណាសា": "NASA",
-    "អូត្រា": "អ៊ុលត្រា",
-    "សោម": "សោន",
-    "follo": "Follow",
-    "ករុណា": "កក្កដា",
-    "ជំរាបលា": "ជម្រាបលា",
-    "ឱកាសញ្ញាណិក": "អវកាសយានិក",
-    "ញ្ញាណិក": "យានិក",
-    "ដីកា": "លិកា",
-    "ឆ្អិន": "ឆ្អឹង",
+RULES_PATH = os.path.join(os.path.dirname(__file__), "..", "training", "data", "rules.json")
+RULES_BACKUP_PATH = RULES_PATH + ".bak"
 
-}
 
-FILLER_WORDS: set[str] = {"អា", "អី"}
+def _load_rules() -> dict:
+    if not os.path.exists(RULES_PATH):
+        return {"word_replacements": {}, "compounds": [], "filler_words": []}
+    with open(RULES_PATH, encoding="utf-8") as f:
+        return json.load(f)
 
-KHMER_COMPOUNDS: list[tuple[str, str, str]] = [
-    ("ពាណិជ្ជ", "កម្ម", "ពាណិជ្ជកម្ម"),
-    ("នៅ", "លើ", "នៅលើ"),
-    ("ទាំង", "អស់", "ទាំងអស់"),
-    ("កំពុង", "តែ", "កំពុងតែ"),
-    ("ជា", "ច្រើន", "ជាច្រើន"),
-    ("ពី", "មុន", "ពីមុន"),
-    ("កើត", "ឡើង", "កើតឡើង"),
-    ("ដោយ", "សារ", "ដោយសារ"),
-    ("ដូច", "ជា", "ដូចជា"),
-    ("ចាប់", "អារម្មណ៍", "ចាប់អារម្មណ៍"),
-    ("ជា", "ទូទៅ", "ជាទូទៅ"),
-    ("ការ", "សន្ទនា", "ការសន្ទនា"),
-    ("ការ", "បង្ហាញ", "ការបង្ហាញ"),
-    ("ការ", "ស្វែងរក", "ការស្វែងរក"),
-    ("ការ", "ចុច", "ការចុច"),
-    ("ការ", "មើល", "ការមើល"),
-    ("ការ", "ពិត", "ការពិត"),
-    ("ការ", "លុប", "ការលុប"),
-    ("ការ", "ប្រើ", "ការប្រើ"),
-    ("ចែក", "រំលែក", "ចែករំលែក"),
-    ("ជម្រាប", "លា", "ជម្រាបលា"),
-    ("ស្វែង", "រក", "ស្វែងរក"),
-    ("ទាំងអស់", "គ្នា", "ទាំងអស់គ្នា"),
-    ("ខាង", "ក្រោម", "ខាងក្រោម"),
-    ("មើល", "ទៅ", "មើលទៅ"),
-    ("គេហ", "ទំព័រ", "គេហទំព័រ"),
-    ("ព័ត៌", "មាន", "ព័ត៌មាន"),
-    ("tik", "tok", "TikTok"),
-    ("ជម្រាបលា", "បែក", "ជម្រាបលា Bye Bye"),
-    ("សុខ", "ស្រីនាង", "សួស្ដី"),
-    ("ពិត", "like", "like"),
-    ("ពិត", "live", "like"),
-    ("ពិត", "ឡាយ", "like"),
-    ("នេះ", "ជាមួយ", "និយាយ ជាមួយ"),
-    ("ទុក", "ទេ", "ទស្សន៍ទាយ"),
-    ("ចាំ", "បន្តិច", "ចែករំលែក"),
-    ("ចែករំលែក", "បន្តិច", "ចែករំលែកមតិយោបល់"),
-    ("មួយ", "ចំនួន", "មួយចំនួន"),
-    ("នៅ", "តែ", "នៅតែ"),
-    ("បាន", "ជា", "បានជា"),
-    ("ទោះ", "បី", "ទោះបី"),
-    ("ចេញ", "ពី", "ចេញពី"),
-    ("ទៅ", "ជា", "ទៅជា"),
-    ("មុន", "ពេល", "មុនពេល"),
-    ("លើក", "ក្រោយ", "លើកក្រោយ"),
-    ("ទាំង", "ស្រុង", "ទាំងស្រុង"),
-    ("ពិនិត្យ", "មើល", "ពិនិត្យមើល"),
-    ("ប្រើ", "សេវាកម្ម", "ប្រើប្រាស់សេវាកម្ម"),
-    ("ឈប់", "ប្រើ", "ឈប់ប្រើ"),
-    ("រក្សា", "ទុក", "រក្សាទុក"),
-    ("លុប", "ចេញ", "លុបចេញ"),
-    ("លុប", "ចោល", "លុបចោល"),
-    ("មាន", "ន័យ", "មានន័យ"),
-    ("ណា", "មួយ", "ណាមួយ"),
-    ("តាម", "រយៈ", "តាមរយៈ"),
-    ("ធ្លាប់", "ដឹង", "ធ្លាប់ដឹង"),
-    ("របស់", "អ្នក", "របស់អ្នក"),
-    ("ចូល", "ទៅ", "ចូលទៅ"),
-    ("សូម", "ពិនិត្យ", "សូមពិនិត្យ"),
-    ("ស្នើ", "សុំ", "ស្នើសុំ"),
-    ("គួរ", "តែ", "គួរតែ"),
-    ("ទាំងអស់គ្នា", "ទាំងអស់គ្នា", "ទាំងអស់គ្នា"),
-    ("មើល", "តិច", "បន្តិច"),
-    ("ព័ត៌មាន", "ទាំងស្រុង", "ព័ត៌មានទាំងអស់"),
-    ("ការ", "សន្យា", "ការសន្យា"),
-    ("ការ", "ផ្សព្វផ្សាយ", "ការផ្សព្វផ្សាយ"),
-    ("ប៉ុន្តែ", "ការ", "ប៉ុន្តែការ"),
-    ("ធ្វើ", "ការងារ", "ធ្វើការងារ"),
-    ("រក", "ប្រាក់", "រកប្រាក់"),
-    ("ផ្តល់", "ប្រាក់", "ផ្តល់ប្រាក់"),
-    ("បទ", "ពិសោធន៍", "បទពិសោធន៍"),
-    ("សង្គម", "គ្រួសារ", "សង្គម"),
-    ("ព័ត៌មាន", "ផ្ទាល់ខ្លួន", "ព័ត៌មានផ្ទាល់ខ្លួន"),
-    ("ផ្សព្វផ្សាយ", "ការងារ", "ផ្សព្វផ្សាយការងារ"),
-    ("ទទួល", "យក", "ទទួលយក"),
-    ("ន", "ដែរ", "នោះដែរ"),
-    ("ច", "លុប", "លុប"),
-    ("ចង់", "លុប", "ចង់លុប"),
-    ("អស់", "នេះ", "អស់គ្នា"),
-    ("ដែល", "account", "delete account"),
-    ("ថា", "តែ", "ថាតើ"),
-    ("ទាំងអស់", "នេះ", "ទាំងអស់គ្នា"),
-    ("មិនដែល", "សង្គម", "បណ្ដាញសង្គម"),
-    ("មិន", "ដែល", "មិនដែល"),
-    ("ជម្រាបលា", "បាយ", "ជម្រាបលា"),
-    ("គួរតែ", "សង្ស័យ", "គួរឱ្យសង្ស័យ"),
-    ("តែ", "អ្នក", "តើអ្នក"),
-    ("ប៉", "ដល់", "ប៉ះពាល់ដល់"),
-    ("ឡាន", "ថ្លៃ", "ឡើងថ្លៃ"),
-    ("ជ្រាប", "លា", "ជម្រាបលា"),
-    ("ទៅ", "ជួយ", "ភ្លេចជួយ"),
-    ("ខំ", "មិន", "Comment"),
-    ("ភ្លេចជួយ", "Comment", "ភ្លេចជួយComment"),
-    ("រយ", "តើស", "Reuters"),
-    ("ការ", "ភាគី", "ការភាគី"),
-    ("អ៊ុលត្រា", "សោន", "Ultrasound"),
-    ("ឆ្អឹង", "ខ្ចី", "ឆ្អឹងខ្ចី"),
-    ("អវកាស", "យានិក", "អវកាសយានិក"),
-    ("ជា", "លិកា", "ជាលិកា"),
-    ("ពួក", "គេ", "ពួកគេ"),
-    ("ម្សិល", "មិញ", "ម្សិលមិញ"),
-    ("ថ្មី", "ៗ", "ថ្មីៗ"),
-    ("ឆាប់", "ៗ", "ឆាប់ៗ"),
-    ("ទទួល", "បាន", "ទទួលបាន"),
 
-]
+def _save_rules(rules: dict) -> None:
+    os.makedirs(os.path.dirname(RULES_PATH), exist_ok=True)
+    if os.path.exists(RULES_PATH):
+        import shutil
+        shutil.copy2(RULES_PATH, RULES_BACKUP_PATH)
+    with open(RULES_PATH, "w", encoding="utf-8") as f:
+        json.dump(rules, f, ensure_ascii=False, indent=2)
+
+
+_rules = _load_rules()
+
+WORD_REPLACEMENTS: dict[str, str] = _rules["word_replacements"]
+FILLER_WORDS: set[str] = set(_rules.get("filler_words", []))
+KHMER_COMPOUNDS: list[tuple[str, str, str]] = [tuple(c) for c in _rules["compounds"]]
+
+
+def reload_rules() -> None:
+    global WORD_REPLACEMENTS, FILLER_WORDS, KHMER_COMPOUNDS, _rules
+    _rules = _load_rules()
+    WORD_REPLACEMENTS = _rules["word_replacements"]
+    FILLER_WORDS = set(_rules.get("filler_words", []))
+    KHMER_COMPOUNDS = [tuple(c) for c in _rules["compounds"]]
+
+
+def append_rules(new_replacements: dict[str, str], new_compounds: list[tuple[str, str, str]]) -> tuple[int, int]:
+    rules = _load_rules()
+    added_repl = 0
+    added_comp = 0
+    for k, v in new_replacements.items():
+        if k not in rules["word_replacements"]:
+            rules["word_replacements"][k] = v
+            added_repl += 1
+    for c in new_compounds:
+        entry = list(c)
+        if entry not in rules["compounds"]:
+            rules["compounds"].append(entry)
+            added_comp += 1
+    if added_repl or added_comp:
+        _save_rules(rules)
+        reload_rules()
+    return added_repl, added_comp
+
+
+def undo_last_rules() -> bool:
+    if not os.path.exists(RULES_BACKUP_PATH):
+        return False
+    import shutil
+    shutil.copy2(RULES_BACKUP_PATH, RULES_PATH)
+    os.remove(RULES_BACKUP_PATH)
+    reload_rules()
+    return True
+
+
+def _make_ci_lookup() -> dict[str, str]:
+    lookup = {}
+    for k, v in WORD_REPLACEMENTS.items():
+        if k and k[0].isascii():
+            lookup[k.lower()] = v
+    return lookup
 
 
 def replace_words(words: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not words:
         return []
+    ci_lookup = _make_ci_lookup()
     result = []
     for w in words:
         out = dict(w)
-        replacement = WORD_REPLACEMENTS.get(out["word"])
+        word = out["word"]
+        replacement = WORD_REPLACEMENTS.get(word)
+        if replacement is None and word and word[0].isascii():
+            replacement = ci_lookup.get(word.lower())
         if replacement is not None:
             if replacement == "":
                 continue
@@ -187,6 +101,11 @@ def replace_words(words: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def merge_khmer_compounds(words: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not words:
         return []
+
+    ci_pairs: dict[tuple[str, str], str] = {}
+    for first, second, compound in KHMER_COMPOUNDS:
+        if first and first[0].isascii() and second and second[0].isascii():
+            ci_pairs[(first.lower(), second.lower())] = compound
 
     result = list(words)
     changed = True
@@ -209,10 +128,23 @@ def merge_khmer_compounds(words: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     changed = True
                     break
             if not matched:
+                cur_word = current["word"]
+                if cur_word and cur_word[0].isascii() and i + 1 < len(result):
+                    nxt_word = result[i + 1]["word"]
+                    ci_match = ci_pairs.get((cur_word.lower(), nxt_word.lower()))
+                    if ci_match:
+                        merged.append({
+                            "word": ci_match,
+                            "start": current["start"],
+                            "end": result[i + 1]["end"],
+                        })
+                        i += 2
+                        matched = True
+                        changed = True
+            if not matched:
                 merged.append(current)
                 i += 1
         result = merged
-
     return result
 
 
@@ -246,32 +178,24 @@ def validate_word(word: dict[str, Any]) -> tuple[bool, str]:
 def normalize_timestamps(words: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not words:
         return []
-
     result = []
     prev_end = 0.0
-
     for w in words:
         start = max(float(w["start"]), prev_end)
         end = float(w["end"])
-
         if end < start:
             end = start
-
         if end - start < MIN_DURATION:
             end = start + MIN_DURATION
-
         if start < prev_end:
             start = prev_end
             if end <= start:
                 end = start + ADJUSTMENT_MS / 1000
-
         prev_end = end
-
         out = dict(w)
         out["start"] = start
         out["end"] = end
         result.append(out)
-
     return result
 
 
@@ -281,12 +205,9 @@ def generate_word_srt(words: list[dict[str, Any]]) -> str:
         ok, _ = validate_word(w)
         if ok:
             valid.append(w)
-
     if not valid:
         return ""
-
     valid = normalize_timestamps(valid)
-
     lines: list[str] = []
     for i, w in enumerate(valid, start=1):
         start_ts = format_timestamp(w["start"])
@@ -296,7 +217,6 @@ def generate_word_srt(words: list[dict[str, Any]]) -> str:
         lines.append(f"{start_ts} --> {end_ts}")
         lines.append(text)
         lines.append("")
-
     return "\n".join(lines)
 
 

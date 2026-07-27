@@ -1,7 +1,7 @@
 import base64
 import subprocess
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 import requests
 from google.auth import default
@@ -45,10 +45,21 @@ def _merge_subword_tokens(tokens: list[tuple[str, float, float]]) -> list[tuple[
 def _get_bearer_token() -> str:
     global _token, _token_expiry
     if time.time() >= _token_expiry:
-        credentials, _ = default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
-        credentials.refresh(AuthRequest())
-        _token = credentials.token
-        _token_expiry = time.time() + 3000
+        try:
+            credentials, _ = default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
+            credentials.refresh(AuthRequest())
+            _token = credentials.token
+            if credentials.expiry:
+                _token_expiry = credentials.expiry.timestamp() - 300
+            else:
+                _token_expiry = time.time() + 3000
+            logger.info("Google Cloud token refreshed, expires in %ds", int(_token_expiry - time.time()))
+        except Exception as e:
+            logger.error("Failed to refresh Google Cloud token: %s", e)
+            if _token:
+                logger.warning("Using cached token despite refresh failure")
+                return _token
+            raise RuntimeError(f"Google Cloud authentication failed: {e}") from e
     return _token
 
 
@@ -217,7 +228,7 @@ def _transcribe_chunk(audio_path: str, time_offset: float, token: str) -> tuple[
     return segments, detected_lang, chunk_duration
 
 
-def transcribe(audio_path: str) -> TranscriptionResult:
+def transcribe(audio_path: str, progress_callback: Optional[Callable[[int, int], None]] = None) -> TranscriptionResult:
     duration = _get_duration(audio_path)
 
     try:
@@ -234,9 +245,12 @@ def transcribe(audio_path: str) -> TranscriptionResult:
         all_segments: list[Segment] = []
         detected_lang = "km"
         total_duration = 0.0
+        total_chunks = len(temp_chunks)
         prev_last_end = 0.0
 
         for i, (chunk_start, actual_start, chunk_path) in enumerate(temp_chunks):
+            if progress_callback:
+                progress_callback(i + 1, total_chunks)
             segs, lang, chunk_dur = _transcribe_chunk(chunk_path, actual_start, token)
             if i > 0:
                 segs = [s for s in segs if s.start >= prev_last_end]

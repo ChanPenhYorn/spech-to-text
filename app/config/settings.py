@@ -11,8 +11,11 @@ class Settings:
     allowed_users: list[str] = field(default_factory=lambda: [
         u.strip() for u in os.getenv("ALLOWED_USERS", "").split(",") if u.strip()
     ])
+    admin_users: list[str] = field(default_factory=lambda: [
+        u.strip() for u in os.getenv("ADMIN_USERS", "6203285494").split(",") if u.strip()
+    ])
     max_usage_per_user: int = field(
-        default_factory=lambda: int(os.getenv("MAX_USAGE_PER_USER", "5"))
+        default_factory=lambda: int(os.getenv("MAX_USAGE_PER_USER", "2"))
     )
     log_level: str = field(default_factory=lambda: os.getenv("LOG_LEVEL", "INFO"))
     temp_dir: str = field(default_factory=lambda: os.getenv("TEMP_DIR", "./temp"))

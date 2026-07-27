@@ -55,8 +55,13 @@ def transcribe(audio_path: str) -> TranscriptionResult:
         audio_path,
         language="km",
         task="transcribe",
-        beam_size=1,
-        vad_filter=False,
+        beam_size=5,
+        vad_filter=True,
+        vad_parameters=dict(
+            min_silence_duration_ms=500,
+            speech_pad_ms=200,
+        ),
+        word_timestamps=True,
     )
 
     all_segments: list[Segment] = []
@@ -64,7 +69,18 @@ def transcribe(audio_path: str) -> TranscriptionResult:
         text = seg.text.strip()
         if not text:
             continue
-        all_segments.append(Segment(start=seg.start, end=seg.end, text=text))
+        if seg.words:
+            for word in seg.words:
+                word_text = word.word.strip()
+                if not word_text:
+                    continue
+                all_segments.append(Segment(
+                    start=word.start,
+                    end=word.end,
+                    text=word_text,
+                ))
+        else:
+            all_segments.append(Segment(start=seg.start, end=seg.end, text=text))
 
     elapsed = time.time() - t0
 

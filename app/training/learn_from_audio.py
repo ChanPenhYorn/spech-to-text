@@ -7,7 +7,7 @@ import os
 import re
 import sys
 from difflib import SequenceMatcher
-from typing import Optional
+from typing import Optional, Tuple
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
@@ -33,11 +33,41 @@ def _norm(s: str) -> str:
     return re.sub(r'\s+', '', s)
 
 
+def _find_word_indices(our_text: str, our_words: list[str], orig_start: int, orig_end: int) -> Tuple[Optional[int], Optional[int]]:
+    """Find word indices spanning the original-text range [orig_start, orig_end)."""
+    start_idx = None
+    end_idx = None
+    pos = 0
+    for idx, w in enumerate(our_words):
+        # Skip leading whitespace to find where this word starts
+        while pos < len(our_text) and our_text[pos].isspace():
+            pos += 1
+        word_start = pos
+        word_end = pos + len(w)
+        if orig_start >= word_start and orig_start < word_end:
+            start_idx = idx
+        if orig_end > word_start and orig_end <= word_end:
+            end_idx = idx
+            break
+        pos = word_end
+    return start_idx, end_idx
+
+
+def _build_pos_map(text: str) -> list[int]:
+    """Map each stripped char position to its original position (with spaces)."""
+    mapping = []
+    for i, ch in enumerate(text):
+        if not ch.isspace():
+            mapping.append(i)
+    return mapping
+
+
 def find_diffs(our_text: str, correct_text: str) -> list[dict]:
     """Compare our STT output with correct text, find meaningful errors."""
     our_stripped = _norm(our_text)
     correct_stripped = _norm(correct_text)
     our_words = our_text.split()
+    pos_map = _build_pos_map(our_text)
 
     matcher = SequenceMatcher(None, our_stripped, correct_stripped)
     diffs = []
@@ -51,30 +81,23 @@ def find_diffs(our_text: str, correct_text: str) -> list[dict]:
             continue
         if len(bad_seq) <= 1 and len(good_seq) <= 1:
             continue  # skip single-char noise
-
-        # Find which STT words correspond to bad_seq
-        bad_pos = our_text.find(bad_seq)
-        if bad_pos < 0:
+        # Skip large diffs (>10 chars) that are almost certainly bad alignments
+        if len(bad_seq) > 10 or len(good_seq) > 10:
             continue
 
-        # Find the word(s) containing bad_seq
-        char_count = 0
-        start_word_idx = None
-        end_word_idx = None
-        for idx, w in enumerate(our_words):
-            word_start = char_count
-            word_end = char_count + len(w)
-            if bad_pos >= word_start and bad_pos < word_end:
-                start_word_idx = idx
-            if bad_pos + len(bad_seq) >= word_start and bad_pos + len(bad_seq) <= word_end:
-                end_word_idx = idx
-                break
-            char_count += len(w)
+        # Map stripped positions back to original text positions
+        if i1 >= len(pos_map):
+            continue
+        orig_start = pos_map[i1]
+        orig_end = pos_map[i2 - 1] + 1 if i2 - 1 < len(pos_map) else orig_start + len(bad_seq)
+
+        # Find the word(s) containing the error span
+        start_word_idx, end_word_idx = _find_word_indices(our_text, our_words, orig_start, orig_end)
 
         if start_word_idx is None:
             continue
 
-        affected_words = our_words[start_word_idx:end_word_idx + 1] if end_word_idx else [our_words[start_word_idx]]
+        affected_words = our_words[start_word_idx:end_word_idx + 1] if end_word_idx is not None else [our_words[start_word_idx]]
         affected_text = " ".join(affected_words)
         full_bad = "".join(affected_words)
 
@@ -159,39 +182,21 @@ def show_report(our_text: str, correct_text: str, diffs: list[dict]) -> None:
 
 
 def update_rules_file(diffs: list[dict]) -> None:
-    path = os.path.join(os.path.dirname(__file__), "..", "services", "subtitle_service.py")
-    with open(path, encoding="utf-8") as f:
-        content = f.read()
+    from app.services.subtitle_service import append_rules
 
-    new_replacements = []
+    new_replacements = {}
     new_compounds = []
     for d in diffs:
         if d["already_have"]:
             continue
         if d["rule_type"] == "WORD_REPLACEMENT":
-            new_replacements.append((d["key"], d["value"]))
+            new_replacements[d["key"]] = d["value"]
         else:
             words = d["key"]
             new_compounds.append((words[0], words[1], d["value"]))
 
-    if new_replacements:
-        repl_text = "\n".join(f'    "{k}": "{v}",' for k, v in new_replacements)
-        insert_before = "\n}"  # end of WORD_REPLACEMENTS dict
-        idx = content.rfind(insert_before)
-        if idx > 0:
-            content = content[:idx] + "\n" + repl_text + content[idx:]
-            print(f"Inserted {len(new_replacements)} WORD_REPLACEMENTS")
-
-    if new_compounds:
-        comp_text = "\n".join(f'    ("{a}", "{b}", "{c}"),' for a, b, c in new_compounds)
-        insert_before = "]"  # end of KHMER_COMPOUNDS list
-        idx = content.rfind(insert_before, 0, content.rfind(insert_before))
-        if idx > 0:
-            content = content[:idx] + "\n" + comp_text + content[idx:]
-            print(f"Inserted {len(new_compounds)} KHMER_COMPOUNDS")
-
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(content)
+    added_repl, added_comp = append_rules(new_replacements, new_compounds)
+    print(f"Added {added_repl} WORD_REPLACEMENTS, {added_comp} KHMER_COMPOUNDS to rules.json")
 
 
 def _download_from_url(url: str) -> Optional[str]:
