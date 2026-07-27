@@ -1,0 +1,115 @@
+#!/bin/bash
+set -e
+
+echo "=== OmniRoute + Claude Switch Setup ==="
+
+echo ""
+echo "[1/4] Installing OmniRoute..."
+npm install -g omniroute --legacy-peer-deps
+
+echo ""
+echo "[2/4] Creating config directory..."
+mkdir -p "$HOME/.claude-omniroute"
+
+echo ""
+echo "[3/4] Writing config files..."
+cat > "$HOME/.claude-omniroute/config" << 'CONFIGEOF'
+# OmniRoute Configuration
+# After starting omniroute, get your key from http://localhost:20128 -> Dashboard -> Endpoints
+OMNIROUTE_KEY="YOUR_OMNIROUTE_KEY"
+OMNIROUTE_MODEL="auto/claude-haiku"
+CONFIGEOF
+
+cat > "$HOME/.claude-omniroute/settings.json" << 'SETTINGSEOF'
+{
+  "model": "auto/claude-haiku",
+  "theme": "dark",
+  "hasCompletedOnboarding": true,
+  "cachedChromeExtensionInstalled": false,
+  "changelogLastFetched": 0,
+  "shiftEnterKeyBindingInstalled": true,
+  "lastOnboardingVersion": "2.1.218",
+  "hasUsedBackslashReturn": true,
+  "appleTerminalSetupInProgress": false,
+  "optionAsMetaKeyInstalled": true,
+  "deepLinkTerminal": "Terminal",
+  "ideHintShownCount": 5,
+  "autoUpdatesProtectedForNative": true,
+  "hasShownOpus46Notice": {},
+  "hasShownOpus45Notice": {},
+  "s1mNonSubscriberAccessCache": {},
+  "penguinModeOrgEnabled": false,
+  "hasIdeOnboardingBeenShown": {},
+  "closedIssuesLastChecked": 0,
+  "remoteControlUpsellSeenCount": 3,
+  "hasVisitedExtraUsage": true,
+  "subscriptionNoticeCount": 0,
+  "hasAvailableSubscription": false
+}
+SETTINGSEOF
+
+echo ""
+echo "[4/4] Adding ormode function to shell profile..."
+SHELL_PROFILE="$HOME/.zshrc"
+[ ! -f "$SHELL_PROFILE" ] && SHELL_PROFILE="$HOME/.bashrc"
+
+if grep -q "ormode()" "$SHELL_PROFILE" 2>/dev/null; then
+  echo "  ormode already exists in $SHELL_PROFILE"
+else
+  cat >> "$SHELL_PROFILE" << 'FUNCEOF'
+
+ormode() {
+  local config_file="$HOME/.claude-omniroute/config"
+  case "${1:-}" in
+    on)
+      if [[ ! -f "$config_file" ]]; then
+        echo "Config not found at $config_file"
+        return 1
+      fi
+      source "$config_file"
+      if [[ "$OMNIROUTE_KEY" == "YOUR_OMNIROUTE_KEY" ]]; then
+        echo "Set your OMNIROUTE_KEY in $config_file first"
+        echo "Get it from http://localhost:20128 -> Dashboard -> Endpoints"
+        return 1
+      fi
+      export CLAUDE_CONFIG_DIR="$HOME/.claude-omniroute"
+      export ANTHROPIC_BASE_URL="http://localhost:20128"
+      export ANTHROPIC_AUTH_TOKEN="$OMNIROUTE_KEY"
+      export ANTHROPIC_API_KEY=""
+      export ANTHROPIC_MODEL="$OMNIROUTE_MODEL"
+      echo "OmniRoute mode ON - claude will use proxy -> $OMNIROUTE_MODEL"
+      ;;
+    off)
+      unset CLAUDE_CONFIG_DIR
+      unset ANTHROPIC_BASE_URL
+      unset ANTHROPIC_AUTH_TOKEN
+      unset ANTHROPIC_API_KEY
+      unset ANTHROPIC_MODEL
+      echo "OmniRoute mode OFF - claude uses default (direct Anthropic)"
+      ;;
+    *)
+      if [[ -n "${ANTHROPIC_BASE_URL:-}" ]]; then
+        echo "OmniRoute is ON (-> ${ANTHROPIC_MODEL:-unknown})"
+        echo "Run 'ormode off' to switch back to default"
+      else
+        echo "OmniRoute is OFF (direct Anthropic)"
+        echo "Run 'ormode on' to switch to OmniRoute proxy"
+      fi
+      ;;
+  esac
+}
+FUNCEOF
+  echo "  Added ormode to $SHELL_PROFILE"
+fi
+
+echo ""
+echo "=== Setup Complete! ==="
+echo ""
+echo "Next steps:"
+echo "  1. source $SHELL_PROFILE"
+echo "  2. omniroute"
+echo "  3. Open http://localhost:20128 -> Dashboard -> Endpoints -> copy key"
+echo "  4. nano ~/.claude-omniroute/config -> paste key, set model"
+echo "  5. ormode on && claude"
+echo ""
+echo "Token compression: http://localhost:20128 -> Context & Cache -> enable"

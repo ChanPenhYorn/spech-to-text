@@ -51,13 +51,39 @@ def _extract_diffs(input_stripped: str, output_stripped: str) -> list[tuple[int,
     return [op for op in matcher.get_opcodes() if op[0] == 'replace']
 
 
-def _is_valid_replacement(key: str, value: str) -> bool:
+def is_valid_khmer_word(s: str) -> bool:
+    """Check if the string can be a valid Khmer word/phrase start.
+    It must not start with a Khmer combining character (dependent vowel, coeng, diacritic)."""
+    first_khmer = None
+    for c in s:
+        if 'ក' <= c <= '៿':
+            first_khmer = c
+            break
+    if first_khmer is not None:
+        # Combining dependent marks range U+17B4 through U+17D3
+        if '឴' <= first_khmer <= '៓':
+            return False
+    return True
+
+
+def is_valid_replacement(key: str, value: str) -> bool:
     """Filter out obviously wrong single-word replacements."""
     key_stripped = key.strip()
     value_stripped = value.strip()
 
     if not key_stripped or not value_stripped:
         return False
+    if not is_valid_khmer_word(key_stripped) or not is_valid_khmer_word(value_stripped):
+        return False
+
+    khmer_stopwords = {"នេះ", "នោះ", "ដែល", "តែ", "និង", "ក្នុង", "ជា", "មាន", "បាន", "ពី", "ទៅ", "មក", "អ្នក", "ក៏", "គឺ", "ថា", "របស់", "ឱ្យ", "ឲ្យ", "តើ", "ទេ", "ឬ", "ហើយ"}
+    if key_stripped in khmer_stopwords:
+        return False
+
+    khmer_punc = {'។', '៕', '៖', 'ៗ', '៘', '៙', '៚'}
+    if any(c in khmer_punc for c in key_stripped) and not any(c in khmer_punc for c in value_stripped):
+        return False
+
     if len(value_stripped) <= 1 and key_stripped != value_stripped and len(key_stripped) > 1:
         return False
     if len(value_stripped) > MAX_REPLACEMENT_LENGTH:
@@ -73,9 +99,11 @@ def _is_valid_replacement(key: str, value: str) -> bool:
     return True
 
 
-def _is_valid_compound(words: tuple[str, str, str]) -> bool:
+def is_valid_compound(words: tuple[str, str, str]) -> bool:
     """Filter out obviously wrong compound merges."""
     w1, w2, merged = words
+    if not is_valid_khmer_word(w1) or not is_valid_khmer_word(w2) or not is_valid_khmer_word(merged):
+        return False
     combined_len = len(w1) + len(w2)
     if len(merged) > combined_len * MAX_COMPOUND_RATIO:
         return False
@@ -104,10 +132,9 @@ def auto_extract_rules(stt_text: str, correct_text: str) -> tuple[dict[str, str]
 
         # Match bad_seq to STT words
         stt_words = stt_text.split()
-        matched_words = [w for w in stt_words if bad_seq in w or re.match(re.escape(bad_seq), w)]
-        for w in matched_words:
-            if w != good_seq and len(w) > 1:
-                if _is_valid_replacement(w, good_seq):
+        for w in stt_words:
+            if w == bad_seq and w != good_seq:
+                if is_valid_replacement(w, good_seq):
                     word_replacements[w] = good_seq
 
         # Check if bad_seq spans multiple words
@@ -126,7 +153,7 @@ def auto_extract_rules(stt_text: str, correct_text: str) -> tuple[dict[str, str]
             if len(span) >= 2 and ''.join(span) == bad_seq:
                 for i in range(len(span) - 1):
                     candidate = (span[i], span[i + 1], good_seq)
-                    if _is_valid_compound(candidate):
+                    if is_valid_compound(candidate):
                         compounds.append(candidate)
 
     return word_replacements, compounds

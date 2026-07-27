@@ -13,9 +13,15 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from app.services import transcription as transcription_v1
 from app.services.word_timestamp_processor import process_segments
-from app.services.subtitle_service import segments_to_text, WORD_REPLACEMENTS, KHMER_COMPOUNDS
+from app.services.subtitle_service import (
+    segments_to_text,
+    WORD_REPLACEMENTS,
+    KHMER_COMPOUNDS,
+    merge_khmer_compounds,
+    replace_words,
+)
 from app.services.audio_service import convert_to_wav
-from app.training.rule_extractor import add_pair
+from app.training.rule_extractor import add_pair, is_valid_replacement, is_valid_compound
 
 TEMP_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "temp")
 os.makedirs(TEMP_DIR, exist_ok=True)
@@ -62,12 +68,35 @@ def _build_pos_map(text: str) -> list[int]:
     return mapping
 
 
+def _simulate_post_process(text: str) -> str:
+    """Mirror the production double-pass post-processing (replace_words ->
+    merge_khmer_compounds -> replace_words) so a single learning pass sees the
+    final text the bot would output. Operates in memory only; raw STT text is
+    untouched."""
+    words = text.split()
+    word_dicts = [
+        {"word": w, "start": float(i), "end": float(i) + 0.1}
+        for i, w in enumerate(words)
+    ]
+    # Mirror process_segments: replace -> merge (which itself is while-changed)
+    word_dicts = replace_words(word_dicts)
+    word_dicts = merge_khmer_compounds(word_dicts)
+    # One more replace pass — merge can produce new words that need replacement
+    word_dicts = replace_words(word_dicts)
+    return " ".join(w["word"] for w in word_dicts)
+
+
 def find_diffs(our_text: str, correct_text: str) -> list[dict]:
     """Compare our STT output with correct text, find meaningful errors."""
-    our_stripped = _norm(our_text)
+    # Simulate post-processing so the diff compares final bot output, not raw STT.
+    # This catches compound-merging cascades in a single pass instead of needing
+    # multiple `/learn` runs.
+    processed_text = _simulate_post_process(our_text)
+    our_text_for_diff = processed_text
+    our_stripped = _norm(processed_text)
     correct_stripped = _norm(correct_text)
-    our_words = our_text.split()
-    pos_map = _build_pos_map(our_text)
+    our_words = our_text_for_diff.split()
+    pos_map = _build_pos_map(our_text_for_diff)
 
     matcher = SequenceMatcher(None, our_stripped, correct_stripped)
     diffs = []
@@ -92,7 +121,7 @@ def find_diffs(our_text: str, correct_text: str) -> list[dict]:
         orig_end = pos_map[i2 - 1] + 1 if i2 - 1 < len(pos_map) else orig_start + len(bad_seq)
 
         # Find the word(s) containing the error span
-        start_word_idx, end_word_idx = _find_word_indices(our_text, our_words, orig_start, orig_end)
+        start_word_idx, end_word_idx = _find_word_indices(our_text_for_diff, our_words, orig_start, orig_end)
 
         if start_word_idx is None:
             continue
@@ -110,10 +139,18 @@ def find_diffs(our_text: str, correct_text: str) -> list[dict]:
             rule_type = "WORD_REPLACEMENT"
             key = affected_words[0]
             value = good_seq
+            if key != bad_seq:
+                continue
+            if not is_valid_replacement(key, value):
+                continue
         else:
             rule_type = "COMPOUND"
             key = tuple(affected_words)
             value = good_seq
+            if "".join(affected_words) != bad_seq:
+                continue
+            if len(key) >= 2 and not is_valid_compound((key[0], key[1], value)):
+                continue
 
         # Check if already handled
         already_have = False
@@ -156,6 +193,11 @@ def show_report(our_text: str, correct_text: str, diffs: list[dict]) -> None:
     print()
     print("OUR STT OUTPUT:")
     print(f"  {our_text}")
+    processed = _simulate_post_process(our_text)
+    if processed != our_text:
+        print()
+        print("AFTER POST-PROCESSING (replace + compound merge):")
+        print(f"  {processed}")
     print()
     print("CORRECT TEXT:")
     print(f"  {correct_text}")
