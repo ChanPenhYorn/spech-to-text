@@ -111,10 +111,30 @@ def find_diffs(our_text: str, correct_text: str) -> list[dict]:
         if len(bad_seq) <= 1 and len(good_seq) <= 1:
             continue  # skip single-char noise
 
+        # Strip common prefix/suffix to isolate the actual diff
+        # This prevents punctuation or adjacent words from leaking into the diff
+        common_prefix_len = 0
+        for a, b in zip(bad_seq, good_seq):
+            if a == b:
+                common_prefix_len += 1
+            else:
+                break
+        common_suffix_len = 0
+        for a, b in zip(reversed(bad_seq[common_prefix_len:]), reversed(good_seq[common_prefix_len:])):
+            if a == b:
+                common_suffix_len += 1
+            else:
+                break
+        bad_seq = bad_seq[common_prefix_len:len(bad_seq) - common_suffix_len]
+        good_seq = good_seq[common_prefix_len:len(good_seq) - common_suffix_len]
+
+        if not bad_seq or not good_seq:
+            continue
+
         # Map stripped positions back to original text positions
         if i1 >= len(pos_map):
             continue
-        orig_start = pos_map[i1]
+        orig_start = pos_map[i1] + common_prefix_len
         orig_end = pos_map[i2 - 1] + 1 if i2 - 1 < len(pos_map) else orig_start + len(bad_seq)
 
         # Find the word(s) containing the error span
