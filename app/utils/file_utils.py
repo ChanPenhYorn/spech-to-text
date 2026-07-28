@@ -1,8 +1,12 @@
+import fcntl
+import json
 import os
 import shutil
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any, Generator
 
 from app.config.settings import settings
 from app.utils.logger import setup_logger
@@ -60,3 +64,53 @@ def cleanup_temp_dir() -> None:
         logger.debug("Cleaned up temp directory")
     except OSError as e:
         logger.warning("Failed to clean up temp dir: %s", e)
+
+
+@contextmanager
+def _lock_path(path: str, shared: bool = False) -> Generator[None, None, None]:
+    """Advisory file lock via fcntl. `shared=True` = LOCK_SH (readers),
+    `shared=False` = LOCK_EX (writers). Lock file is `path + .lock`."""
+    lock_path = path + ".lock"
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def read_json_with_lock(path: str) -> dict[str, Any]:
+    """Read JSON file with shared lock. Returns {} if file missing."""
+    if not os.path.exists(path):
+        return {}
+    with _lock_path(path, shared=True):
+        with open(path, encoding="utf-8") as f:
+            return dict(json.load(f))
+
+
+def write_json_with_lock(path: str, data: Any) -> None:
+    """Write JSON file with exclusive lock."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with _lock_path(path, shared=False):
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        os.replace(tmp, path)
+
+
+def read_jsonl_with_lock(path: str) -> list[dict[str, Any]]:
+    """Read JSONL file with shared lock. Returns [] if file missing."""
+    if not os.path.exists(path):
+        return []
+    with _lock_path(path, shared=True):
+        with open(path, encoding="utf-8") as f:
+            return [json.loads(line) for line in f if line.strip()]
+
+
+def append_jsonl_with_lock(path: str, record: dict[str, Any]) -> None:
+    """Append one JSON line to a JSONL file with exclusive lock."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with _lock_path(path, shared=False):
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")

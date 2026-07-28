@@ -1,7 +1,8 @@
-import json
 import os
 import re
 from difflib import SequenceMatcher
+
+from app.utils.file_utils import append_jsonl_with_lock, read_jsonl_with_lock
 
 DATA_PATH = os.path.join(os.path.dirname(__file__), "data", "pairs.jsonl")
 os.makedirs(os.path.dirname(DATA_PATH), exist_ok=True)
@@ -30,16 +31,12 @@ def add_pair(stt_text: str, correct_text: str) -> bool:
     for p in existing:
         if p["input"].strip() == stt_norm and p["output"].strip() == corr_norm:
             return False
-    with open(DATA_PATH, "a") as f:
-        f.write(json.dumps({"input": stt_text, "output": correct_text}, ensure_ascii=False) + "\n")
+    append_jsonl_with_lock(DATA_PATH, {"input": stt_text, "output": correct_text})
     return True
 
 
 def load_pairs() -> list[dict[str, str]]:
-    if not os.path.exists(DATA_PATH):
-        return []
-    with open(DATA_PATH) as f:
-        return [json.loads(line) for line in f if line.strip()]
+    return read_jsonl_with_lock(DATA_PATH)
 
 
 def _norm(s: str) -> str:

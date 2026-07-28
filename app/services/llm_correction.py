@@ -111,7 +111,7 @@ def _correct_with_openrouter(text: str) -> Optional[str]:
         logger.info("OpenRouter correction succeeded (%d chars)", len(corrected))
         return corrected if corrected else None
     except Exception as e:
-        logger.error("OpenRouter correction failed: %s", e)
+        logger.error("OpenRouter correction failed: %s", e, exc_info=True)
         return None
 
 
@@ -138,7 +138,7 @@ def _correct_with_deepseek(text: str) -> Optional[str]:
         corrected = resp.choices[0].message.content.strip()
         return corrected if corrected else None
     except Exception as e:
-        logger.error("DeepSeek correction failed")
+        logger.error("DeepSeek correction failed: %s", e, exc_info=True)
         return None
 
 
@@ -159,7 +159,7 @@ def _correct_with_gemini(text: str) -> Optional[str]:
         corrected = resp.text.strip()
         return corrected if corrected else None
     except Exception as e:
-        logger.error("Gemini correction failed: %s", e)
+        logger.error("Gemini correction failed: %s", e, exc_info=True)
         return None
 
 
@@ -177,7 +177,7 @@ def _correct_with_transformers(text: str) -> Optional[str]:
         corrected = result[0]["generated_text"].strip()
         return corrected if corrected else None
     except Exception as e:
-        logger.error("Transformers correction failed: %s", e)
+        logger.error("Transformers correction failed: %s", e, exc_info=True)
         return None
 
 

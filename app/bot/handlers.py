@@ -151,7 +151,7 @@ async def handle_audio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                         _loop,
                     )
                 except Exception:
-                    pass
+                    logger.debug("Progress update failed (non-fatal)")
             return _cb
 
         if engine in ("v1", "v2"):
@@ -205,6 +205,18 @@ async def handle_audio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             user.id, len(result.segments), elapsed,
         )
 
+    except ValueError as e:
+        logger.error("Audio processing ValueError for user %s: %s", user.id, e, exc_info=True)
+        await message.reply_text(f"ដំណើរការបរាជ័យ: Invalid audio or transcription data — {e}")
+    except RuntimeError as e:
+        logger.error("Audio processing RuntimeError for user %s: %s", user.id, e, exc_info=True)
+        await message.reply_text(f"ដំណើរការបរាជ័យ: System error — {e}")
+    except ConnectionError as e:
+        logger.error("Audio processing connection error for user %s: %s", user.id, e, exc_info=True)
+        await message.reply_text("ដំណើរការបរាជ័យ: Network connection to STT service lost. Please try again.")
+    except OSError as e:
+        logger.error("Audio processing OSError for user %s: %s", user.id, e, exc_info=True)
+        await message.reply_text(f"ដំណើរការបរាជ័យ: File I/O error — {e}")
     except Exception as e:
         logger.error("Error processing audio for user %s: %s", user.id, str(e), exc_info=True)
         await message.reply_text(f"ដំណើរការបរាជ័យ: {str(e)}")

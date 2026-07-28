@@ -55,7 +55,7 @@ def _get_bearer_token() -> str:
                 _token_expiry = time.time() + 3000
             logger.info("Google Cloud token refreshed, expires in %ds", int(_token_expiry - time.time()))
         except Exception as e:
-            logger.error("Failed to refresh Google Cloud token: %s", e)
+            logger.error("Failed to refresh Google Cloud token: %s", e, exc_info=True)
             if _token:
                 logger.warning("Using cached token despite refresh failure")
                 return _token

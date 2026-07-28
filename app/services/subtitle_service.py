@@ -1,8 +1,8 @@
-import json
 import os
 from typing import Any
 
 from app.models.schemas import Segment
+from app.utils.file_utils import read_json_with_lock, write_json_with_lock
 
 MIN_DURATION = 0.060
 ADJUSTMENT_MS = 5
@@ -11,11 +11,11 @@ RULES_PATH = os.path.join(os.path.dirname(__file__), "..", "training", "data", "
 RULES_BACKUP_PATH = RULES_PATH + ".bak"
 
 
-def _load_rules() -> dict:
-    if not os.path.exists(RULES_PATH):
-        return {"word_replacements": {}, "compounds": [], "filler_words": []}
-    with open(RULES_PATH, encoding="utf-8") as f:
-        return json.load(f)
+def _load_rules() -> dict[str, Any]:
+    data = read_json_with_lock(RULES_PATH)
+    if data:
+        return data
+    return {"word_replacements": {}, "compounds": [], "filler_words": []}
 
 
 def _save_rules(rules: dict) -> None:
@@ -23,8 +23,7 @@ def _save_rules(rules: dict) -> None:
     if os.path.exists(RULES_PATH):
         import shutil
         shutil.copy2(RULES_PATH, RULES_BACKUP_PATH)
-    with open(RULES_PATH, "w", encoding="utf-8") as f:
-        json.dump(rules, f, ensure_ascii=False, indent=2)
+    write_json_with_lock(RULES_PATH, rules)
 
 
 _rules = _load_rules()

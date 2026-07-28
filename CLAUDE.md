@@ -83,9 +83,44 @@ The `/learn` and `/learn_yt` bot commands trigger:
 2. `auto_learn.py:apply_rules()` — appends new entries to `rules.json` via `subtitle_service.append_rules()`
 3. No bot restart needed — rules are active immediately via `reload_rules()`
 
-### Usage Tracking (Implemented)
+### Usage Tracking
 
-`usage_service.py` now tracks per-user transcription counts in `app/training/data/usage.json`. `MAX_USAGE_PER_USER` from `.env` is enforced. The `/start` reply and SRT caption show `used/total` counts.
+`usage_service.py` tracks per-user transcription counts in `app/training/data/usage.json`. `MAX_USAGE_PER_USER` from `.env` is enforced. Admins bypass the usage cap entirely. The `/start` reply and SRT caption show `used/total` counts.
+
+### LLM Correction (`/correct` Command)
+
+`llm_correction.py` re-processes STT output through an LLM to fix Khmer errors. Cascades through 5 backends in order until one succeeds:
+1. **OpenRouter** — `openrouter.ai/api/v1/chat/completions`, model `qwen/qwen2.5-vl-72b-instruct`
+2. **DeepSeek** — `api.deepseek.com`, model `deepseek-chat`
+3. **Gemini** — `generativelanguage.googleapis.com`, model `gemini-1.5-flash`
+4. **Ollama** — local `localhost:11434`, model `qwen2.5:3b`
+5. **Transformers** — local HuggingFace `Qwen/Qwen2.5-0.5B-Instruct` (same as learner)
+
+Each backend checks connectivity before sending. If all fail, returns original text. `set_corrector("ollama")` / `set_corrector("transformers")` / etc. locks to one provider. `correct_text(text)` is the public entry point.
+
+### Learner Model (LoRA Fine-Tune)
+
+`learner.py` holds a PEFT/LoRA fine-tuned `Qwen/Qwen2.5-0.5B-Instruct` for local Khmer correction. Adapter stored at `app/training/adapters/khmer_corrector/`. Loaded lazily (only on first `correct_with_learner()` call) with MPS priority, falls back to CPU. Trained via:
+
+```bash
+python -m app.training.train_model
+```
+
+### Background Auto-Scheduler
+
+`auto_scheduler.py` runs a background loop every 6 hours that:
+1. Reads Khmer YouTube sources from `app/training/data/sources.json`
+2. Downloads audio + webvtt captions via yt-dlp
+3. Transcribes audio with V1 engine
+4. Compares vs captions via `rule_extractor.auto_extract_rules()`
+5. Applies new rules to `rules.json` if any extracted
+
+### Run Modes
+
+`app/run.py` launches the bot with optional background auto-learn. Three modes via `python -m app.run`:
+- No flags → bot + scheduler in daemon thread
+- `--bot-only` → bot only
+- `--learn-only` → scheduler only
 
 ## Configuration
 
@@ -93,10 +128,12 @@ Environment variables (via `.env`):
 - `BOT_TOKEN` — Telegram bot token (required)
 - `GOOGLE_APPLICATION_CREDENTIALS` — path to Google Cloud service account JSON (required)
 - `ALLOWED_USERS` — comma-separated user IDs (empty = allow all)
+- `ADMIN_USERS` — comma-separated admin IDs (default: `6203285494`, admins bypass usage caps)
+- `MAX_USAGE_PER_USER` — max transcriptions per user (default: `2`)
 - `TEMP_DIR` — directory for temporary audio files (default: `./temp`)
-- `MAX_USAGE_PER_USER` — max transcriptions per user (default: 5)
+- `LOG_LEVEL` — logging level (default: `INFO`)
 
-Settings are loaded once at import time via a frozen dataclass in `app/config/settings.py`.
+Settings are loaded once at import time via a frozen `Settings` dataclass in `app/config/settings.py`.
 
 ## Key Design Decisions
 

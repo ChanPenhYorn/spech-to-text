@@ -6,7 +6,6 @@ Usage: python -m app.training.auto_scheduler [--once]
 """
 import argparse
 import asyncio
-import json
 import logging
 import os
 import sys
@@ -26,15 +25,13 @@ DEFAULT_SOURCES = [
 CONFIG_PATH = os.path.join(os.path.dirname(__file__), "data", "sources.json")
 
 def load_sources() -> list[dict]:
-    if os.path.exists(CONFIG_PATH):
-        with open(CONFIG_PATH) as f:
-            return json.load(f)
-    return DEFAULT_SOURCES
+    from app.utils.file_utils import read_json_with_lock
+    data = read_json_with_lock(CONFIG_PATH)
+    return data if data else list(DEFAULT_SOURCES)
 
 def save_sources(sources: list[dict]) -> None:
-    os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
-    with open(CONFIG_PATH, "w") as f:
-        json.dump(sources, f, indent=2)
+    from app.utils.file_utils import write_json_with_lock
+    write_json_with_lock(CONFIG_PATH, sources)
 
 async def run_cycle():
     from app.training.auto_learn import auto_learn_from_pairs, scrape_youtube_channel, auto_train_model
@@ -50,7 +47,7 @@ async def run_cycle():
             total_learned += learned
             logger.info("  %s: learned %d", source.get("name", source["url"]), learned)
         except Exception as e:
-            logger.error("  %s: failed - %s", source.get("name", source["url"]), e)
+            logger.error("  %s: failed - %s", source.get("name", source["url"]), e, exc_info=True)
     
     # Step 2: Auto-extract rules from all accumulated pairs
     repl_count, comp_count = await auto_learn_from_pairs()
@@ -62,15 +59,26 @@ async def run_cycle():
     
     logger.info("=== Auto-learn cycle complete ===")
 
-async def scheduler(interval_hours: int = 6):
-    """Run auto-learn cycles periodically."""
+async def scheduler(interval_hours: int = 6, shutdown_event=None):
+    """Run auto-learn cycles periodically. Checks shutdown_event between cycles."""
+    next_run = time.time() + interval_hours * 3600
     while True:
+        if shutdown_event and shutdown_event.is_set():
+            logger.info("Shutdown requested, exiting scheduler")
+            break
         try:
             await run_cycle()
         except Exception as e:
-            logger.error("Cycle failed: %s", e)
+            logger.error("Cycle failed: %s", e, exc_info=True)
+        if shutdown_event and shutdown_event.is_set():
+            logger.info("Shutdown requested, exiting scheduler")
+            break
         logger.info("Next cycle in %d hours", interval_hours)
-        await asyncio.sleep(interval_hours * 3600)
+        next_run = time.time() + interval_hours * 3600
+        while time.time() < next_run:
+            if shutdown_event and shutdown_event.is_set():
+                break
+            await asyncio.sleep(5)
 
 def main():
     parser = argparse.ArgumentParser()

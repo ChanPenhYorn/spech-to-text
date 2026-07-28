@@ -1,7 +1,7 @@
-import json
 import os
 from typing import Optional
 
+from app.utils.file_utils import read_json_with_lock, write_json_with_lock
 from app.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -16,10 +16,9 @@ def _load() -> None:
     global _usage, _loaded
     if _loaded:
         return
-    if os.path.exists(USAGE_PATH):
-        with open(USAGE_PATH, encoding="utf-8") as f:
-            raw = json.load(f)
-            _usage = {int(k): v for k, v in raw.items()}
+    raw = read_json_with_lock(USAGE_PATH)
+    if raw:
+        _usage = {int(k): v for k, v in raw.items()}
     else:
         _usage = {}
     _loaded = True
@@ -27,8 +26,7 @@ def _load() -> None:
 
 def _save() -> None:
     os.makedirs(os.path.dirname(USAGE_PATH), exist_ok=True)
-    with open(USAGE_PATH, "w", encoding="utf-8") as f:
-        json.dump({str(k): v for k, v in _usage.items()}, f, indent=2)
+    write_json_with_lock(USAGE_PATH, {str(k): v for k, v in _usage.items()})
 
 
 def is_admin(user_id: int) -> bool:

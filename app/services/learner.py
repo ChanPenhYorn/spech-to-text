@@ -20,7 +20,7 @@ _learner_tokenizer = None
 PROMPT_TEMPLATE = "Fix Khmer STT transcription errors.\nInput: {input}\nCorrected:"
 
 
-def _load_model():
+def _load_model() -> bool:
     global _learner_model, _learner_tokenizer
     if _learner_model is not None:
         return True
@@ -35,8 +35,8 @@ def _load_model():
         _learner_tokenizer = tokenizer
         logger.info("Learner model loaded from %s", ADAPTER_PATH)
         return True
-    except Exception as e:
-        logger.error("Failed to load learner model: %s", e)
+    except (OSError, ValueError, RuntimeError, ImportError) as e:
+        logger.error("Failed to load learner model: %s", e, exc_info=True)
         return False
 
 
@@ -56,8 +56,8 @@ def correct_with_learner(text: str) -> Optional[str]:
         decoded = _learner_tokenizer.decode(outputs[0], skip_special_tokens=True)
         corrected = decoded.replace(prompt, "").strip()
         return corrected if corrected else None
-    except Exception as e:
-        logger.error("Learner inference failed: %s", e)
+    except (OSError, ValueError, RuntimeError, ImportError) as e:
+        logger.error("Learner inference failed: %s", e, exc_info=True)
         return None
 
 

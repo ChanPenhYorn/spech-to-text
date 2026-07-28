@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import logging
 import os
+import signal
 import sys
 import threading
 
@@ -35,6 +36,14 @@ def ensure_sources():
             json.dump(DEFAULT_SOURCES, f, indent=2)
 
 
+shutdown_event = threading.Event()
+
+
+def _handle_signal(signum, frame):
+    logger.info("Received signal %d, shutting down...", signum)
+    shutdown_event.set()
+
+
 def run_bot():
     from app.main import main
     main()
@@ -43,7 +52,7 @@ def run_bot():
 def run_scheduler():
     async def _run():
         from app.training.auto_scheduler import scheduler
-        await scheduler(interval_hours=6)
+        await scheduler(interval_hours=6, shutdown_event=shutdown_event)
 
     asyncio.run(_run())
 
@@ -56,6 +65,9 @@ def main():
 
     ensure_sources()
 
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
+
     if args.learn_only:
         logger.info("Starting auto-learn scheduler only")
         run_scheduler()
@@ -67,6 +79,8 @@ def main():
         t = threading.Thread(target=run_scheduler, daemon=True)
         t.start()
         run_bot()
+        logger.info("Bot stopped, signalling scheduler to shut down...")
+        shutdown_event.set()
 
 
 if __name__ == "__main__":

@@ -34,7 +34,7 @@ def apply_rules(new_replacements: dict, new_compounds: list[tuple]) -> bool:
         logger.info("Added %d replacements, %d compounds to rules.json", added_repl, added_comp)
         return True
     except Exception as e:
-        logger.error("Failed to apply rules: %s", e)
+        logger.error("Failed to apply rules: %s", e, exc_info=True)
         return False
 
 
@@ -70,7 +70,7 @@ async def auto_train_model() -> bool:
         train()
         return True
     except Exception as e:
-        logger.error("Auto-train failed: %s", e)
+        logger.error("Auto-train failed: %s", e, exc_info=True)
         return False
 
 
@@ -93,7 +93,7 @@ async def scrape_youtube_channel(channel_url: str, max_videos: int = 3) -> int:
                 learned += 1
 
     except Exception as e:
-        logger.error("Scrape failed: %s", e)
+        logger.error("Scrape failed: %s", e, exc_info=True)
 
     return learned
 

@@ -20,3 +20,4 @@ app/training/adapters/
 
 bot.log
 app/training/adapters/
+*.lock
