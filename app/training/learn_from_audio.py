@@ -110,9 +110,6 @@ def find_diffs(our_text: str, correct_text: str) -> list[dict]:
             continue
         if len(bad_seq) <= 1 and len(good_seq) <= 1:
             continue  # skip single-char noise
-        # Skip large diffs (>10 chars) that are almost certainly bad alignments
-        if len(bad_seq) > 10 or len(good_seq) > 10:
-            continue
 
         # Map stripped positions back to original text positions
         if i1 >= len(pos_map):
