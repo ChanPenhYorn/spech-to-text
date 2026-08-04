@@ -2,6 +2,7 @@ from telegram.ext import Application, CommandHandler, MessageHandler, filters
 
 from app.config.settings import settings
 from app.bot.handlers import start_command, v1_command, v2_command, v3_command, handle_audio, learn_command, learn_yt_command, correct_command, stats_command, undo_command
+from app.services.llm_correction import set_corrector
 from app.utils.file_utils import cleanup_old_temp_files
 from app.utils.logger import setup_logger
 
@@ -12,6 +13,9 @@ def main() -> None:
     if not settings.bot_token:
         logger.error("BOT_TOKEN is not set. Create a .env file based on .env.example")
         return
+
+    if settings.llm_corrector:
+        set_corrector(settings.llm_corrector)
 
     app = (
         Application.builder()

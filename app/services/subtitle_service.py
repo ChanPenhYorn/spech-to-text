@@ -1,5 +1,6 @@
 import os
-from typing import Any
+import re
+from typing import Any, Optional
 
 from app.models.schemas import Segment
 from app.utils.file_utils import read_json_with_lock, write_json_with_lock
@@ -290,6 +291,99 @@ def segments_to_srt(segments: list[Segment]) -> str:
     raw = [{"word": s.text, "start": s.start, "end": s.end} for s in segments]
     raw = merge_khmer_compounds(raw)
     return generate_word_srt(raw)
+
+
+def corrected_text_to_srt(text: str, segments: list[Segment]) -> str:
+    """Build a word-by-word SRT from corrected text, locating each raw STT
+    token in the corrected text via ordered exact substring search and
+    reusing its original timestamps. Rewritten words (not found verbatim)
+    inherit the timestamps of the raw tokens between the found anchors."""
+    if not text or not segments:
+        return ""
+    raw = [{"word": s.text or "", "start": s.start, "end": s.end} for s in segments]
+    text_norm = _normalize_khmer_variants(text)
+
+    spans: list[tuple[int, int, int]] = []
+    search_pos = 0
+    for idx, w in enumerate(raw):
+        word_norm = _normalize_khmer_variants(w["word"]).strip()
+        if not word_norm:
+            continue
+        pos = text_norm.find(word_norm, search_pos)
+        if pos == -1:
+            continue
+        spans.append((pos, pos + len(word_norm), idx))
+        search_pos = pos + len(word_norm)
+
+    token_of_char: list[Optional[int]] = [None] * len(text_norm)
+
+    def _assign_gap(gap_start: int, gap_end: int, tokens: list[int]) -> None:
+        total = gap_end - gap_start
+        n = len(tokens)
+        if n == 0:
+            return
+        for i, tok in enumerate(tokens):
+            start = gap_start + i * total // n
+            end = gap_start + (i + 1) * total // n
+            for p in range(start, end):
+                token_of_char[p] = tok
+
+    cursor = 0
+    missing_start = 0
+    for span_ptr, (pos_start, pos_end, idx) in enumerate(spans):
+        if pos_start > cursor:
+            missing = list(range(missing_start, idx))
+            if missing:
+                _assign_gap(cursor, pos_start, missing)
+            else:
+                for p in range(cursor, pos_start):
+                    token_of_char[p] = spans[span_ptr - 1][2] if span_ptr > 0 else idx
+            cursor = pos_start
+        for p in range(pos_start, pos_end):
+            token_of_char[p] = idx
+        cursor = pos_end
+        missing_start = idx + 1
+
+    if cursor < len(text_norm):
+        missing = list(range(missing_start, len(raw)))
+        if missing:
+            _assign_gap(cursor, len(text_norm), missing)
+        else:
+            last_tok = spans[-1][2] if spans else 0
+            for p in range(cursor, len(text_norm)):
+                token_of_char[p] = last_tok
+
+    tokens: list[dict[str, Any]] = []
+    cur_word = ""
+    cur_token_indices: list[int] = []
+
+    def flush() -> None:
+        nonlocal cur_word, cur_token_indices
+        if not cur_word:
+            return
+        used = [raw[i] for i in sorted(set(cur_token_indices))]
+        tokens.append(
+            {
+                "word": cur_word,
+                "start": min(w["start"] for w in used),
+                "end": max(w["end"] for w in used),
+            }
+        )
+        cur_word = ""
+        cur_token_indices = []
+
+    prev_token: Optional[int] = None
+    for c, t in zip(text, token_of_char):
+        if t is None:
+            continue
+        if prev_token is not None and t != prev_token:
+            flush()
+        cur_word += c
+        cur_token_indices.append(t)
+        prev_token = t
+    flush()
+
+    return generate_word_srt(merge_khmer_compounds(tokens))
 
 
 def segments_to_vtt(segments: list[Segment]) -> str:

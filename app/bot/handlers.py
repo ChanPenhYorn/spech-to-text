@@ -8,6 +8,9 @@ from telegram.ext import ContextTypes
 from app.bot.responses import (
     WELCOME_MESSAGE,
     PROCESSING_MESSAGE,
+    CORRECTING_MESSAGE,
+    CORRECTION_DONE_MESSAGE,
+    CORRECTION_NO_CHANGE_MESSAGE,
     TRANSCRIPTION_DONE,
     TRANSCRIPTION_HEADER,
     LANGUAGE_LABEL,
@@ -24,7 +27,7 @@ from app.services import transcription_v2
 from app.services import transcription_whisper as transcription_v3
 from app.services.file_service import is_supported, download_audio
 from app.services.audio_service import convert_to_wav
-from app.services.subtitle_service import segments_to_text, segments_to_srt, WORD_REPLACEMENTS, KHMER_COMPOUNDS, undo_last_rules
+from app.services.subtitle_service import segments_to_text, segments_to_srt, corrected_text_to_srt, WORD_REPLACEMENTS, KHMER_COMPOUNDS, undo_last_rules
 from app.services.usage_service import can_transcribe, increment_usage, get_remaining, is_admin
 from app.services.llm_correction import correct_text
 from app.services.word_timestamp_processor import process_segments
@@ -172,58 +175,104 @@ async def handle_audio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
         context.user_data["last_stt"] = plain_text
 
-        if settings.auto_llm_correct and not is_whisper:
-            await processing_msg.edit_text(
-                f"{PROCESSING_MESSAGE}\nកំពុងកែកំហុសដោយ AI..."
-            )
-            corrected = await loop.run_in_executor(None, correct_text, plain_text)
-            if corrected and corrected != plain_text:
-                logger.info("LLM auto-correction applied: %d -> %d chars", len(plain_text), len(corrected))
-                if is_admin(user.id):
-                    added_repl, added_comp = await loop.run_in_executor(
-                        None, learn_from_correction, plain_text, corrected
-                    )
-                    if added_repl or added_comp:
-                        logger.info(
-                            "Learned from LLM correction: %d replacements, %d compounds",
-                            added_repl, added_comp,
-                        )
-                plain_text = corrected
-
         lang_display = get_language_display(result.language)
         used = increment_usage(user.id)
         remaining = get_remaining(user.id)
         usage_str = f"{USAGE_LABEL} ∞" if is_admin(user.id) else f"{USAGE_LABEL} {used}/{used + remaining} ដង"
 
-        await processing_msg.edit_text(
+        transcript_msg = (
             f"{TRANSCRIPTION_HEADER}\n"
             f"{LANGUAGE_LABEL} {lang_display}\n"
             f"{plain_text}\n\n"
             f"{usage_str}\n"
             f"Engine: {engine_label}"
         )
+        await processing_msg.edit_text(transcript_msg)
 
-        srt_content = segments_to_srt(processed)
         elapsed = int(time.time() - start_time)
         base_name = os.path.splitext(file_name)[0]
         srt_file_name = f"{base_name}.srt"
-        await message.reply_document(
-            document=srt_content.encode("utf-8"),
-            filename=srt_file_name,
-            caption=(
+
+        def _srt_caption() -> str:
+            return (
                 f"{TRANSCRIPTION_DONE}\n"
                 f"{SRT_FILE_LABEL} {srt_file_name}\n"
                 f"{SRT_LANGUAGE_LABEL} {lang_display}\n"
                 f"{TIME_LABEL} {elapsed} {TIME_SECONDS}\n"
                 f"{usage_str}\n"
                 f"{BOT_TECH}"
-            ),
-        )
+            )
 
         logger.info(
             "Completed for user %s: %d segments, %ds elapsed",
             user.id, len(result.segments), elapsed,
         )
+
+        if settings.auto_llm_correct and not is_whisper:
+            async def _apply_correction() -> None:
+                status_msg = None
+                try:
+                    status_msg = await message.reply_text(CORRECTING_MESSAGE)
+                except Exception as e:
+                    logger.debug("Correction status message failed: %s", e)
+
+                corrected = None
+                try:
+                    corrected = await loop.run_in_executor(None, correct_text, plain_text)
+                except Exception as e:
+                    logger.error("Background LLM correction failed: %s", e, exc_info=True)
+
+                changed = bool(corrected and corrected != plain_text)
+                if changed:
+                    logger.info(
+                        "LLM auto-correction applied: %d -> %d chars",
+                        len(plain_text), len(corrected),
+                    )
+                    if is_admin(user.id):
+                        try:
+                            added_repl, added_comp = await loop.run_in_executor(
+                                None, learn_from_correction, plain_text, corrected
+                            )
+                            if added_repl or added_comp:
+                                logger.info(
+                                    "Learned from LLM correction: %d replacements, %d compounds",
+                                    added_repl, added_comp,
+                                )
+                        except Exception as e:
+                            logger.error("Auto-learn failed: %s", e, exc_info=True)
+                    context.user_data["last_stt"] = corrected
+                    try:
+                        await processing_msg.edit_text(
+                            f"{TRANSCRIPTION_HEADER}\n"
+                            f"{LANGUAGE_LABEL} {lang_display}\n"
+                            f"{corrected}\n\n"
+                            f"{usage_str}\n"
+                            f"Engine: {engine_label}"
+                        )
+                    except Exception as e:
+                        logger.debug("Correction message edit failed: %s", e)
+                    srt_content = corrected_text_to_srt(corrected, processed)
+                else:
+                    srt_content = segments_to_srt(processed)
+
+                try:
+                    await message.reply_document(
+                        document=srt_content.encode("utf-8"),
+                        filename=srt_file_name,
+                        caption=_srt_caption(),
+                    )
+                except Exception as e:
+                    logger.error("Failed to send SRT: %s", e, exc_info=True)
+
+                if status_msg is not None:
+                    try:
+                        await status_msg.edit_text(
+                            CORRECTION_DONE_MESSAGE if changed else CORRECTION_NO_CHANGE_MESSAGE
+                        )
+                    except Exception as e:
+                        logger.debug("Correction status update failed: %s", e)
+
+            loop.create_task(_apply_correction())
 
     except ValueError as e:
         logger.error("Audio processing ValueError for user %s: %s", user.id, e, exc_info=True)

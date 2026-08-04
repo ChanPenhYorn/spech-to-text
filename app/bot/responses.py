@@ -2,6 +2,10 @@ WELCOME_MESSAGE = "សូមស្វាគមន៍មកកាន់ប្រ�
 
 PROCESSING_MESSAGE = "⌛ កំពុងចាប់ផ្តើមបង្កើត SRT..."
 
+CORRECTING_MESSAGE = "🤖 កំពុងកែកំហុសដោយ AI..."
+CORRECTION_DONE_MESSAGE = "✨ ការកែកំហុសដោយ AI បានបញ្ចប់"
+CORRECTION_NO_CHANGE_MESSAGE = "✨ AI មិនបានរកឃើញកំហុសទេ"
+
 TRANSCRIPTION_HEADER = "📝 ការប្រែសម្លេង៖"
 LANGUAGE_LABEL = "\U0001f310 \u1797\u17b6\u179f\u17b6\u17d6"
 LANGUAGE_KHMER = "🇰🇭 ខ្មែរ (កម្ពុជា)"

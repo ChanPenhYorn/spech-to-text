@@ -51,6 +51,10 @@ def run_bot():
 
 def run_scheduler():
     async def _run():
+        from app.config.settings import settings
+        from app.services.llm_correction import set_corrector
+        if settings.llm_corrector:
+            set_corrector(settings.llm_corrector)
         from app.training.auto_scheduler import scheduler
         await scheduler(interval_hours=6, shutdown_event=shutdown_event)
 

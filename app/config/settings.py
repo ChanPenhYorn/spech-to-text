@@ -23,6 +23,9 @@ class Settings:
         default_factory=lambda: os.getenv("AUTO_LLM_CORRECT", "true").lower()
         in ("1", "true", "yes")
     )
+    llm_corrector: str = field(
+        default_factory=lambda: os.getenv("LLM_CORRECTOR", "").strip().lower()
+    )
 
 
 settings = Settings()

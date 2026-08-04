@@ -3,8 +3,59 @@ from app.services.subtitle_service import (
     segments_to_text,
     segments_to_srt,
     segments_to_vtt,
+    corrected_text_to_srt,
     _format_timestamp,
 )
+
+
+def test_corrected_text_to_srt_word_by_word_preserves_timestamps():
+    segs = [Segment(0.0, 1.0, "សួស្តី"), Segment(1.0, 2.0, "អ្នក")]
+    result = corrected_text_to_srt("សួស្តី អ្នក", segs)
+    assert "00:00:00,000 --> 00:00:01,000" in result
+    assert "00:00:01,000 --> 00:00:02,000" in result
+    assert "សួស្តី" in result
+    assert "អ្នក" in result
+    assert result.count("-->") == 2
+
+
+def test_corrected_text_to_srt_replaced_word_keeps_raw_timing():
+    segs = [Segment(0.0, 1.0, "ហ្ន"), Segment(1.0, 2.0, "អញ្ចឹង")]
+    result = corrected_text_to_srt("ហ្ន អញ្ចឹង", segs)
+    assert "ហ្ន" in result
+    assert "អញ្ចឹង" in result
+    assert "00:00:01,000 --> 00:00:02,000" in result
+
+
+def test_corrected_text_to_srt_deleted_words_dropped():
+    segs = [Segment(0.0, 1.0, "បាន"), Segment(1.0, 2.0, "ហើយ"), Segment(2.0, 3.0, "អ្នក")]
+    result = corrected_text_to_srt("អ្នក", segs)
+    assert "បាន" not in result
+    assert "ហើយ" not in result
+    assert "អ្នក" in result
+
+
+def test_corrected_text_to_srt_joined_words_single_entry():
+    segs = [Segment(0.0, 1.0, "អញ"), Segment(1.0, 2.0, "ចឹង")]
+    result = corrected_text_to_srt("អញ្ចឹង", segs)
+    assert "អញ" in result
+    assert "ចឹង" in result
+
+
+def test_corrected_text_to_srt_no_mid_word_fragments():
+    segs = [Segment(0.0, 0.86, "រ្គ"), Segment(0.86, 1.0, "មួយ"), Segment(1.0, 1.3, "អាច")]
+    result = corrected_text_to_srt("រុស្ស៊ីមួយអាច", segs)
+    entries = [
+        l for l in result.splitlines()
+        if l.strip() and "-->" not in l and not l.strip().isdigit()
+    ]
+    assert entries == ["រុស្ស៊ី", "មួយ", "អាច"]
+    assert "00:00:00,000 --> 00:00:00,860" in result
+    assert "00:00:01,000 --> 00:00:01,300" in result
+
+
+def test_corrected_text_to_srt_empty():
+    assert corrected_text_to_srt("", [Segment(0.0, 1.0, "x")]) == ""
+    assert corrected_text_to_srt("text", []) == ""
 
 
 def test_format_timestamp():
