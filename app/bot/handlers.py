@@ -32,6 +32,7 @@ from app.training.rule_extractor import add_pair, load_pairs
 from app.training.learn_from_audio import find_diffs
 from app.utils.file_utils import cleanup_temp
 from app.utils.logger import setup_logger
+from app.config.settings import settings
 
 logger = setup_logger(__name__)
 
@@ -169,6 +170,15 @@ async def handle_audio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             plain_text = segments_to_text(processed)
 
         context.user_data["last_stt"] = plain_text
+
+        if settings.auto_llm_correct and not is_whisper:
+            await processing_msg.edit_text(
+                f"{PROCESSING_MESSAGE}\nកំពុងកែកំហុសដោយ AI..."
+            )
+            corrected = await loop.run_in_executor(None, correct_text, plain_text)
+            if corrected and corrected != plain_text:
+                logger.info("LLM auto-correction applied: %d -> %d chars", len(plain_text), len(corrected))
+                plain_text = corrected
 
         lang_display = get_language_display(result.language)
         used = increment_usage(user.id)

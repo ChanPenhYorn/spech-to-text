@@ -19,6 +19,10 @@ class Settings:
     )
     log_level: str = field(default_factory=lambda: os.getenv("LOG_LEVEL", "INFO"))
     temp_dir: str = field(default_factory=lambda: os.getenv("TEMP_DIR", "./temp"))
+    auto_llm_correct: bool = field(
+        default_factory=lambda: os.getenv("AUTO_LLM_CORRECT", "true").lower()
+        in ("1", "true", "yes")
+    )
 
 
 settings = Settings()

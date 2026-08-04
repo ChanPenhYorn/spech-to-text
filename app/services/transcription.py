@@ -132,6 +132,8 @@ def _transcribe_chunk(audio_path: str, time_offset: float, token: str) -> tuple[
             "model": "latest_short",
             "speechContexts": [{
                 "phrases": [
+                    "ChatGPT", "Gemini", "DeepFake", "AI Act", "AI",
+                    "OpenAI", "Chatbot", "Android", "iPhone",
                     "ទូរស័ព្ទ", "ទិន្នន័យ", "គណនី", "លុប",
                     "App", "server", "delete account",
                     "ព័ត៌មាន", "សេវាកម្ម", "ក្រុមហ៊ុន",
@@ -142,6 +144,10 @@ def _transcribe_chunk(audio_path: str, time_offset: float, token: str) -> tuple[
                     "សន្យា", "បណ្ដាញ", "សង្គម", "បណ្ដាញសង្គម",
                     "សង្ស័យ", "គួរឲ្យ", "ប្រាក់ខែ",
                     "អញ្ចឹង", "ការពិត", "និង",
+                    "សួស្ដី", "សួស្តី", "មតិយោបល់", "សុវត្ថិភាព",
+                    "អឺរ៉ុប", "ចាប់ផ្ដើម", "រឹតបន្តឹង", "អនុវត្ត",
+                    "ទំនួលខុសត្រូវ", "ពិភពលោក", "រីកចម្រើន",
+                    "គ្រប់គ្រង", "ច្បាប់", "ផាកពិន័យ",
                 ],
                 "boost": 10,
             }],

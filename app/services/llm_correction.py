@@ -11,24 +11,16 @@ logger = setup_logger(__name__)
 OLLAMA_BASE_URL = "http://localhost:11434"
 OLLAMA_MODEL = "qwen2.5:3b"
 
-CORRECTION_PROMPT = """Fix STT (Speech-to-Text) errors in Khmer text mixed with English. Keep Khmer as Khmer.
+CORRECTION_PROMPT = """Fix Speech-to-Text (STT) errors in this Khmer transcript (may contain English loanwords). It is a Khmer news / commentary monologue.
 
-Common errors to fix:
-- "នេះ ជាមួយ" → "និយាយ ជាមួយ" (context: talking with friends)
-- "អា" is a filler word — remove it
-- "ពិត ឡាយ" or "ពិត live" → "like" (misheard "like")
-- "កាល កម្មវិធី" → "កម្មវិធី" (remove "កាល")
-- "ម៉ូត" → "ប្រមូល" (as in "ប្រមូលទិន្នន័យ")
-- "ទុក ទេ" → "ទស្សន៍ទាយ" (as in "ដើម្បីទស្សន៍ទាយ")
-- "ចាំ បន្តិច" → "ចែករំលែក មតិយោបល់" (context: comment section)
-- "អាមើល" → "មើល"
-- "apple" or "អែប" or lowercase "app" → "App" (brand name, capitalize)
-- "server" (lowercase) → "Server" (capitalize)
-- "លោក ពេទ្យ" → "App មួយ" (common STT error for "app មួយ")
-- "ប៉ា" at start → "តែ" (context: "ប៉ុន្តែ" or "តែ")
-- Remove random wrong words like "កម្ដៅ"
-- Brand names: Facebook, TikTok, App (keep English, capitalize properly)
-- Merge split compounds: "ការ ចុច" → "ការចុច", "នៅ លើ" → "នៅលើ"
+Fix ONLY clear STT errors:
+- HALLUCINATIONS — delete inserted nonsense that repeats at sentence starts, e.g. "!ByeBye!", "អ្នកទាំងអស់គ្នាគួរតែ", "បើសិន", "ដំណឹង មួយ នេះ" (when it is not the real content), any repeated gibberish.
+- MISHEARD WORDS — use the word that fits the context: "សមត្ថភាព" → "សុវត្ថិភាព" (safety), "ចេះ រំលែក បន្តិច យោបល់" → "ចែករំលែក មតិយោបល់", "ហើយហ្ន" → "អញ្ចឹង", "បន្ទឹង" → "រឹតបន្តឹង".
+- SPLIT COMPOUNDS — join words that belong together: "ការ ប្រើប្រាស់" → "ការប្រើប្រាស់", "ចាប់ ផ្ដើម" → "ចាប់ផ្ដើម", "សហភាព អឺរ៉ុប" → "សហភាពអឺរ៉ុប", "ពិភព លោក" → "ពិភពលោក", "ទំនួល ខុស ត្រូវ" → "ទំនួលខុសត្រូវ".
+- ENGLISH LOANWORDS — Khmer-syllable renderings → real English: "ឆាត ជីវិធី ចុយ ម្នាយ" → "ChatGPT", "ឆាតជីវធី" → "ChatGPT", "ចូវ មីណាយ" → "Gemini", "anac" → "AI Act", "ឌីហ្វេក" → "DeepFake", "am"/"an" → "AI" (when it means AI).
+- SPELLING — "ឲ្យ" → "ឱ្យ".
+
+CRITICAL: Keep every other word exactly as written. Do NOT paraphrase, reorder, or add content that was not said. Preserve the meaning and sentence structure.
 
 Output ONLY the corrected text, no explanations.
 
