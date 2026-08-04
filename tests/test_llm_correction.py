@@ -16,6 +16,11 @@ def test_set_corrector_unknown():
     set_corrector("nonexistent_corrector")
 
 
-def test_set_corrector_ollama():
-    """set_corrector with 'ollama' should be accepted."""
-    set_corrector("ollama")
+def test_set_corrector_qwen():
+    """set_corrector with 'qwen' should lock to Alibaba Qwen."""
+    set_corrector("qwen")
+
+
+def test_set_corrector_zen():
+    """set_corrector with 'zen' should lock to OpenCode Zen."""
+    set_corrector("zen")

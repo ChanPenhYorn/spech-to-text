@@ -89,14 +89,11 @@ The `/learn` and `/learn_yt` bot commands trigger:
 
 ### LLM Correction (`/correct` Command)
 
-`llm_correction.py` re-processes STT output through an LLM to fix Khmer errors. Cascades through 5 backends in order until one succeeds:
-1. **OpenRouter** — `openrouter.ai/api/v1/chat/completions`, model `qwen/qwen2.5-vl-72b-instruct`
-2. **DeepSeek** — `api.deepseek.com`, model `deepseek-chat`
-3. **Gemini** — `generativelanguage.googleapis.com`, model `gemini-1.5-flash`
-4. **Ollama** — local `localhost:11434`, model `qwen2.5:3b`
-5. **Transformers** — local HuggingFace `Qwen/Qwen2.5-0.5B-Instruct` (same as learner)
+`llm_correction.py` re-processes STT output through an LLM to fix Khmer errors. Cascades through 2 backends in order until one succeeds:
+1. **Alibaba Qwen** — `dashscope-intl.aliyuncs.com/compatible-mode/v1`, model `qwen-plus`
+2. **OpenCode Zen** — `opencode.ai/zen/v1`, model `deepseek-v4-flash-free`
 
-Each backend checks connectivity before sending. If all fail, returns original text. `set_corrector("ollama")` / `set_corrector("transformers")` / etc. locks to one provider. `correct_text(text)` is the public entry point.
+Long transcripts are corrected in parallel sentence-boundary chunks (≤450 chars, ≤4 workers). If all fail, returns original text. `set_corrector("qwen")` / `set_corrector("zen")` locks to one provider. `correct_text(text)` is the public entry point.
 
 ### Learner Model (LoRA Fine-Tune)
 

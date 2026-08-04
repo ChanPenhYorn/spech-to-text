@@ -30,6 +30,7 @@ from app.services.llm_correction import correct_text
 from app.services.word_timestamp_processor import process_segments
 from app.training.rule_extractor import add_pair, load_pairs
 from app.training.learn_from_audio import find_diffs
+from app.training.auto_learn import learn_from_correction
 from app.utils.file_utils import cleanup_temp
 from app.utils.logger import setup_logger
 from app.config.settings import settings
@@ -178,6 +179,15 @@ async def handle_audio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             corrected = await loop.run_in_executor(None, correct_text, plain_text)
             if corrected and corrected != plain_text:
                 logger.info("LLM auto-correction applied: %d -> %d chars", len(plain_text), len(corrected))
+                if is_admin(user.id):
+                    added_repl, added_comp = await loop.run_in_executor(
+                        None, learn_from_correction, plain_text, corrected
+                    )
+                    if added_repl or added_comp:
+                        logger.info(
+                            "Learned from LLM correction: %d replacements, %d compounds",
+                            added_repl, added_comp,
+                        )
                 plain_text = corrected
 
         lang_display = get_language_display(result.language)
@@ -331,6 +341,15 @@ async def correct_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 f"✏️ LLM Corrected:\n{corrected}\n\n"
                 f"📝 Original STT:\n{last_stt}"
             )
+            if is_admin(user.id):
+                added_repl, added_comp = await loop.run_in_executor(
+                    None, learn_from_correction, last_stt, corrected
+                )
+                if added_repl or added_comp:
+                    logger.info(
+                        "Learned from /correct: %d replacements, %d compounds",
+                        added_repl, added_comp,
+                    )
 
         context.user_data["last_stt"] = corrected
 

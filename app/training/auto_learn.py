@@ -58,6 +58,30 @@ async def auto_learn_from_pairs() -> tuple[int, int]:
     return 0, 0
 
 
+def learn_from_correction(stt_text: str, corrected_text: str) -> tuple[int, int]:
+    """Save an (STT, corrected) pair from an LLM correction and immediately
+    extract/apply any new rules. Returns (added_replacements, added_compounds).
+    Called after every successful LLM auto-correction so the bot improves over
+    time without manual /learn runs. Rules are quality-filtered by the
+    extractor, and existing rules are never overwritten."""
+    try:
+        from app.training.rule_extractor import add_pair, auto_extract_rules
+
+        add_pair(stt_text, corrected_text)
+
+        repl, comp = auto_extract_rules(stt_text, corrected_text)
+        if not repl and not comp:
+            return 0, 0
+        if apply_rules(repl, comp):
+            from app.services.subtitle_service import reload_rules
+            reload_rules()
+            return len(repl), len(comp)
+        return 0, 0
+    except Exception as e:
+        logger.error("learn_from_correction failed: %s", e, exc_info=True)
+        return 0, 0
+
+
 async def auto_train_model() -> bool:
     """Auto-train the Qwen model if enough pairs exist."""
     pairs = _read_pairs()

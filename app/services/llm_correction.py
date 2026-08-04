@@ -1,15 +1,19 @@
 import logging
 import os
+import re
 from typing import Optional
 
-import requests
+from openai import OpenAI
 
 from app.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
 
-OLLAMA_BASE_URL = "http://localhost:11434"
-OLLAMA_MODEL = "qwen2.5:3b"
+OPENCODE_ZEN_BASE_URL = "https://opencode.ai/zen/v1"
+OPENCODE_ZEN_MODEL = os.getenv("OPENCODE_ZEN_MODEL", "deepseek-v4-flash-free")
+
+QWEN_BASE_URL = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+QWEN_MODEL = os.getenv("QWEN_MODEL", "qwen-plus")
 
 CORRECTION_PROMPT = """Fix Speech-to-Text (STT) errors in this Khmer transcript (may contain English loanwords). It is a Khmer news / commentary monologue.
 
@@ -27,169 +31,117 @@ Output ONLY the corrected text, no explanations.
 Text:"""
 
 
-def _check_ollama() -> bool:
-    try:
-        resp = requests.get(f"{OLLAMA_BASE_URL}/api/tags", timeout=5)
-        return resp.status_code == 200
-    except requests.RequestException:
-        return False
-
-
-def _check_model_available() -> bool:
-    try:
-        resp = requests.get(f"{OLLAMA_BASE_URL}/api/tags", timeout=5)
-        if resp.status_code != 200:
-            return False
-        models = resp.json().get("models", [])
-        return any(OLLAMA_MODEL in m.get("name", "") for m in models)
-    except requests.RequestException:
-        return False
-
-
-def _correct_with_ollama(text: str) -> Optional[str]:
-    if not _check_ollama():
-        logger.warning("Ollama server not reachable at %s", OLLAMA_BASE_URL)
-        return None
-
-    if not _check_model_available():
-        logger.warning("Ollama model %s not available", OLLAMA_MODEL)
-        return None
-
-    prompt = f"{CORRECTION_PROMPT}\n\nText: {text}\n\nCorrected:"
-    try:
-        resp = requests.post(
-            f"{OLLAMA_BASE_URL}/api/generate",
-            json={
-                "model": OLLAMA_MODEL,
-                "prompt": prompt,
-                "stream": False,
-                "options": {"temperature": 0.1, "num_predict": 4096},
-            },
-            timeout=180,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        corrected = data.get("response", "").strip()
-        if corrected:
-            return corrected
-        logger.warning("Ollama returned empty response")
-        return None
-    except requests.RequestException as e:
-        logger.error("Ollama request failed: %s", e)
-        return None
-
-
-def _correct_with_openrouter(text: str) -> Optional[str]:
-    api_key = os.getenv("OPENROUTER_API_KEY")
+def _correct_with_alibaba_qwen(text: str) -> Optional[str]:
+    """Alibaba DashScope (international) — qwen-plus, OpenAI-compatible API.
+    Key from QWEN_API_KEY env."""
+    api_key = os.getenv("QWEN_API_KEY")
     if not api_key:
-        logger.warning("OPENROUTER_API_KEY not set")
+        logger.warning("QWEN_API_KEY not set")
         return None
     try:
-        from openai import OpenAI
-
-        client = OpenAI(api_key=api_key, base_url="https://openrouter.ai/api/v1")
+        client = OpenAI(api_key=api_key, base_url=QWEN_BASE_URL)
         messages = [
             {"role": "system", "content": CORRECTION_PROMPT},
             {"role": "user", "content": text},
         ]
         resp = client.chat.completions.create(
-            model="qwen/qwen-plus",
+            model=QWEN_MODEL,
             messages=messages,
             temperature=0.1,
             max_tokens=4096,
-            timeout=60,
+            timeout=120,
         )
-        corrected = resp.choices[0].message.content.strip()
-        logger.info("OpenRouter correction succeeded (%d chars)", len(corrected))
-        return corrected if corrected else None
+        corrected = resp.choices[0].message.content
+        if not corrected:
+            logger.warning("Alibaba Qwen returned empty content (%s)", QWEN_MODEL)
+            return None
+        corrected = corrected.strip()
+        logger.info("Alibaba Qwen correction succeeded (%s, %d chars)", QWEN_MODEL, len(corrected))
+        return corrected
     except Exception as e:
-        logger.error("OpenRouter correction failed: %s", e, exc_info=True)
+        logger.error("Alibaba Qwen correction failed: %s", e, exc_info=True)
         return None
 
 
-def _correct_with_deepseek(text: str) -> Optional[str]:
-    api_key = os.getenv("DEEPSEEK_API_KEY")
+def _correct_with_opencode_zen(text: str) -> Optional[str]:
+    """OpenCode Zen (https://opencode.ai/zen) — free deepseek-v4-flash-free model,
+    OpenAI-compatible API at https://opencode.ai/zen/v1."""
+    api_key = os.getenv("OPENCODE_ZEN_API_KEY")
     if not api_key:
-        logger.warning("DEEPSEEK_API_KEY not set")
+        logger.warning("OPENCODE_ZEN_API_KEY not set")
         return None
     try:
-        from openai import OpenAI
-
-        client = OpenAI(api_key=api_key, base_url="https://api.deepseek.com")
+        client = OpenAI(api_key=api_key, base_url=OPENCODE_ZEN_BASE_URL)
         messages = [
             {"role": "system", "content": CORRECTION_PROMPT},
             {"role": "user", "content": text},
         ]
         resp = client.chat.completions.create(
-            model="deepseek-chat",
+            model=OPENCODE_ZEN_MODEL,
             messages=messages,
             temperature=0.1,
-            max_tokens=4096,
+            max_tokens=8192,
             timeout=60,
         )
-        corrected = resp.choices[0].message.content.strip()
-        return corrected if corrected else None
+        corrected = resp.choices[0].message.content
+        if not corrected:
+            reason = resp.choices[0].finish_reason
+            usage = getattr(resp, "usage", None)
+            logger.warning(
+                "OpenCode Zen returned empty content (finish_reason=%s, usage=%s) — retrying",
+                reason, usage,
+            )
+            resp = client.chat.completions.create(
+                model=OPENCODE_ZEN_MODEL,
+                messages=messages,
+                temperature=0.1,
+                max_tokens=8192,
+                timeout=60,
+            )
+            corrected = resp.choices[0].message.content
+        if not corrected:
+            logger.error("OpenCode Zen returned empty content on retry too")
+            return None
+        corrected = corrected.strip()
+        logger.info("OpenCode Zen correction succeeded (%s, %d chars)", OPENCODE_ZEN_MODEL, len(corrected))
+        return corrected
     except Exception as e:
-        logger.error("DeepSeek correction failed: %s", e, exc_info=True)
+        logger.error("OpenCode Zen correction failed: %s", e, exc_info=True)
         return None
 
 
-def _correct_with_gemini(text: str) -> Optional[str]:
-    api_key = os.getenv("GEMINI_API_KEY")
-    if not api_key:
-        logger.warning("GEMINI_API_KEY not set")
-        return None
-    try:
-        from google import genai
+_CORRECTOR_CASCADE = [
+    _correct_with_alibaba_qwen,
+    _correct_with_opencode_zen,
+]
 
-        client = genai.Client(api_key=api_key)
-        prompt = f"{CORRECTION_PROMPT}\n\nText: {text}\n\nCorrected:"
-        resp = client.models.generate_content(
-            model="gemini-2.0-flash-lite",
-            contents=prompt,
-        )
-        corrected = resp.text.strip()
-        return corrected if corrected else None
-    except Exception as e:
-        logger.error("Gemini correction failed: %s", e, exc_info=True)
-        return None
+_CHUNK_SEP_RE = re.compile(r"([។៕!?…]+)")
+
+CHUNK_MIN_CHARS = 500
+CHUNK_MAX_CHARS = 450
+CHUNK_MAX_WORKERS = 4
 
 
-def _correct_with_transformers(text: str) -> Optional[str]:
-    try:
-        from transformers import pipeline
-
-        pipe = pipeline(
-            "text2text-generation",
-            model="Qwen/Qwen2.5-0.5B-Instruct",
-            device=-1,
-        )
-        prompt = f"{CORRECTION_PROMPT}\n\nText: {text}\n\nCorrected:"
-        result = pipe(prompt, max_new_tokens=256, temperature=0.1)
-        corrected = result[0]["generated_text"].strip()
-        return corrected if corrected else None
-    except Exception as e:
-        logger.error("Transformers correction failed: %s", e, exc_info=True)
-        return None
-
-
-_corrector_fn = _correct_with_ollama
+def _split_chunks(text: str) -> list[str]:
+    """Split at Khmer/ASCII sentence ends, keeping delimiters, so chunks
+    rejoin losslessly and never split mid-sentence."""
+    parts = _CHUNK_SEP_RE.split(text)
+    chunks: list[str] = []
+    cur = ""
+    for part in parts:
+        if len(cur) + len(part) <= CHUNK_MAX_CHARS or not cur:
+            cur += part
+        else:
+            if cur.strip():
+                chunks.append(cur)
+            cur = part
+    if cur.strip():
+        chunks.append(cur)
+    return chunks
 
 
-def set_corrector(fn_name: str) -> None:
-    global _corrector_fn
-    if fn_name == "transformers":
-        _corrector_fn = _correct_with_transformers
-    elif fn_name == "gemini":
-        _corrector_fn = _correct_with_gemini
-    elif fn_name == "ollama":
-        _corrector_fn = _correct_with_ollama
-    else:
-        logger.warning("Unknown corrector '%s', keeping default", fn_name)
-
-
-def correct_text(text: str) -> str:
-    for fn in [_correct_with_openrouter, _correct_with_deepseek, _correct_with_gemini, _correct_with_ollama, _correct_with_transformers]:
+def _correct_via_cascade(text: str) -> str:
+    for fn in _CORRECTOR_CASCADE:
         logger.info("Trying corrector: %s", fn.__name__)
         corrected = fn(text)
         if corrected:
@@ -197,3 +149,37 @@ def correct_text(text: str) -> str:
             return corrected
     logger.info("All LLM correction methods unavailable, returning original text")
     return text
+
+
+def set_corrector(fn_name: str) -> None:
+    if fn_name == "zen":
+        _CORRECTOR_CASCADE[:] = [_correct_with_opencode_zen]
+    elif fn_name == "qwen":
+        _CORRECTOR_CASCADE[:] = [_correct_with_alibaba_qwen]
+    else:
+        logger.warning("Unknown corrector '%s', keeping default cascade", fn_name)
+
+
+def correct_text(text: str) -> str:
+    if not text or len(text) < CHUNK_MIN_CHARS:
+        return _correct_via_cascade(text)
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    chunks = _split_chunks(text)
+    if len(chunks) < 2:
+        return _correct_via_cascade(text)
+
+    logger.info("Chunked correction: %d chunks, %d chars", len(chunks), len(text))
+    workers = min(CHUNK_MAX_WORKERS, len(chunks))
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        results = list(executor.map(_correct_via_cascade, chunks))
+
+    joined = "".join(results)
+    if len(joined) < len(text) * 0.5:
+        logger.warning(
+            "Chunked correction dropped content (%d -> %d chars), retrying full text",
+            len(text), len(joined),
+        )
+        return _correct_via_cascade(text)
+    return joined
