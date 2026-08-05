@@ -25,9 +25,9 @@ from app.bot.responses import (
 from app.services import transcription as transcription_v1
 from app.services.file_service import is_supported, download_audio
 from app.services.audio_service import convert_to_wav
-from app.services.subtitle_service import segments_to_text, segments_to_srt, corrected_text_to_srt, WORD_REPLACEMENTS, KHMER_COMPOUNDS
+from app.services.subtitle_service import segments_to_text, segments_to_srt, corrected_chunks_to_srt
 from app.services.usage_service import can_transcribe, increment_usage, get_remaining, is_admin
-from app.services.llm_correction import correct_text
+from app.services.llm_correction import correct_text, correct_segments
 from app.services.word_timestamp_processor import process_segments
 from app.utils.file_utils import cleanup_temp
 from app.utils.logger import setup_logger
@@ -49,15 +49,14 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Show bot statistics: rules, pairs, model status."""
+    """Show bot statistics."""
     try:
         engine = context.user_data.get("engine", "v1")
         engine_label = {"v1": "Google STT"}.get(engine, engine)
         msg = (
             f"📊 Bot Statistics\n\n"
             f"Engine: {engine_label}\n"
-            f"Word replacements: {len(WORD_REPLACEMENTS)}\n"
-            f"Khmer compounds: {len(KHMER_COMPOUNDS)}"
+            f"Correction: AI (LLM) — auto on"
         )
         await update.message.reply_text(msg)
     except Exception as e:
@@ -173,10 +172,12 @@ async def handle_audio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                     logger.debug("Correction status message failed: %s", e)
 
                 corrected = None
+                chunks = None
                 try:
-                    corrected = await asyncio.wait_for(
-                        loop.run_in_executor(None, correct_text, plain_text), timeout=60
+                    chunks = await asyncio.wait_for(
+                        loop.run_in_executor(None, correct_segments, processed), timeout=60
                     )
+                    corrected = " ".join(t for t, _ in chunks) if chunks else None
                 except Exception as e:
                     logger.error("Background LLM correction failed: %s", e, exc_info=True)
 
@@ -201,7 +202,7 @@ async def handle_audio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                     except Exception as e:
                         logger.debug("Correction message edit failed: %s", e)
                 srt_content = (
-                    corrected_text_to_srt(corrected, processed)
+                    corrected_chunks_to_srt(chunks)
                     if changed
                     else segments_to_srt(processed)
                 )

@@ -1,10 +1,6 @@
 from typing import Any, Optional
 
 from app.models.schemas import Segment
-from app.services.subtitle_service import (
-    collapse_repeated_phrases,
-    remove_fillers,
-)
 
 MIN_DURATION = 0.060
 
@@ -48,15 +44,13 @@ def process_segments(
     segments: list[Segment],
     audio_path: Optional[str] = None,
 ) -> list[Segment]:
+    """Normalize raw STT segments (timestamps only). Text correction is
+    left entirely to the LLM correction step."""
     if not segments:
         return []
 
     words = _to_word_dicts(segments)
 
     words = _normalize_word_timestamps(words)
-
-    words = collapse_repeated_phrases(words)
-
-    words = remove_fillers(words)
 
     return _from_word_dicts(words)

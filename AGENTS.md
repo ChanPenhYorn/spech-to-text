@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Telegram bot transcribing Khmer audio via Google Speech-to-Text, with rule-based post-processing and an auto-learning pipeline. **`CLAUDE.md` is the authoritative, detailed reference — read it before making changes.**
+Telegram bot transcribing Khmer audio via Google Speech-to-Text, with AI-only (LLM) correction and word-by-word SRT. **`CLAUDE.md` is the authoritative, detailed reference — read it before making changes.**
 
 ## Commands
 
@@ -9,35 +9,30 @@ source .venv/bin/activate
 pytest                      # all tests; sync-only, no Google creds needed
 pytest tests/test_subtitle_service.py   # single file
 
-python -m app.main              # bot only
-python -m app.run               # bot + 6h auto-learn scheduler thread
-python -m app.run --bot-only    # bot, no scheduler
-python -m app.run --learn-only  # scheduler only
-python -m app.training.train_model            # LoRA fine-tune Qwen2.5-0.5B
-python -m app.training.learn_from_audio <a> <correct.txt>
+python -m app.main          # bot
+python -m app.run           # same (simple launcher)
 ```
 
 No linter, formatter, typechecker, or CI exists — there is nothing to run after edits beyond pytest.
 
 ## Gotchas (things agents get wrong)
 
-- **Rules are data, not code.** `WORD_REPLACEMENTS` / `KHMER_COMPOUNDS` / `FILLER_WORDS` live in `app/training/data/rules.json`, loaded by `subtitle_service.py` at import time. Editing a Python dict in the file has no effect. Change the JSON (or call `append_rules()`), then call `reload_rules()` — no bot restart needed.
-- **Never write data files directly.** `app/training/data/*.json` are read/written with fcntl locking via `app/utils/file_utils.read_json_with_lock` / `write_json_with_lock`. Plain `open()` writes can race the bot/scheduler.
-- **Post-processing is a deliberate pipeline** (`word_timestamp_processor.py:process_segments`): `collapse_repeated_phrases → remove_fillers → replace_words → merge_khmer_compounds → replace_words`. Do not "simplify" it — compound merging exposes words that need replacement (the final `replace_words` is required).
-- **Watch for ping-pong rules.** Auto-learned rules can contradict each other (`"អញ្ចឹង"→"ហើយហ្ន"` vs `"ហើយហ្ន"→"អញ្ចឹង"` happened once). The double replace pass makes these conflicts visible — when a fix seems to not stick, check for a rule pointing the wrong direction.
-- **`merge_khmer_compounds` loops until stable** (while-changed), enabling cascading merges; matching is case-insensitive for ASCII words.
-- **Khmer spelling variants normalize for matching only** (`_normalize_khmer_variants`): coeng `ដ`→`ត`, `ឲ`→`ឱ`. Output text is never rewritten — variants match rules but keep their own spelling.
+- **Correction is AI-only. There is no rule system.** No `WORD_REPLACEMENTS`, `KHMER_COMPOUNDS`, `FILLER_WORDS`, no `rules.json`, no auto-learn pipeline, no scheduler. The rule system was removed because auto-learned compounds corrupted correct LLM output (a learned rule replaced real content `អ្នក ទាំងអស់គ្នា` with the STT hallucination artifact `!ByeBye!`). All text correction lives in the LLM prompt (`CORRECTION_PROMPT` in `app/services/llm_correction.py`). Do not reintroduce rule tables or learned pairs — the user's decision is AI instead.
+- **`word_timestamp_processor.process_segments` is timestamp normalization only** (clamp negative durations). It must NOT be turned back into a text pipeline.
+- **Do not confuse LLM output with STT output.** STT text goes through Google STT → LLM correction → SRT alignment. When output looks wrong, check which stage produced it: check `_align_corrected_words` timing/entry boundaries (word-by-word SRT), and the LLM prompt (text content). Auto-learned rules are no longer a possible cause.
+- **Merged-word splitting is deliberate and conservative.** `_align_corrected_words` splits a merged LLM token back into per-word entries only where the split word matches the corrected text verbatim, is contiguous, and both raw words are phonologically complete (`_is_complete_word`). Do not loosen it — reworded stretches must stay merged and fragment words must never leak into output.
+- **`_normalize_khmer_variants` is for alignment matching only** — output text is never rewritten.
 - **ffmpeg is required** (16kHz mono WAV conversion, duration probing). No loudnorm filter — it caused quality regressions.
 - **Bot needs `BOT_TOKEN` + `GOOGLE_APPLICATION_CREDENTIALS`** (see `.env.example`); tests do not.
-- **Model files are heavy**: fine-tuned adapter at `app/training/adapters/khmer_corrector/` loads lazily (MPS first, CPU fallback). `pairs.jsonl` training data is currently uncommitted in git — don't rely on it being in the repo.
-- **LLM correction is automatic on V1/V2 output** (`settings.auto_llm_correct`, default on; disable with `AUTO_LLM_CORRECT=false`). Cascade: Alibaba Qwen (DashScope intl) → OpenCode Zen; `set_corrector("qwen"|"zen")` locks one provider. Long transcripts are corrected in parallel sentence-boundary chunks. Tests stub these backends. The correction prompt in `llm_correction.py` is Khmer-STT-specific — mishearings/hallucinations/loanwords — and is conservative (never paraphrases). `/correct` re-runs it manually.
-- **Bot auto-learns from AI corrections (admin only)**: after each successful LLM correction, `learn_from_correction()` (`app/training/auto_learn.py`) saves the (raw STT, corrected) pair to `pairs.jsonl` and immediately extracts/applies quality-filtered rules to `rules.json` + `reload_rules()` — no restart needed. Only admins trigger learning; the extractor's validity filters keep noisy user transcripts from polluting rules.
-- Scheduler sources come from `app/training/data/sources.json` (empty by default, created on first `app.run`).
+- **Never write data files directly.** `app/training/data/usage.json` is read/written with fcntl locking via `app/utils/file_utils.read_json_with_lock` / `write_json_with_lock`. Plain `open()` writes can race the bot.
+- **LLM correction is automatic on V1 output** (`settings.auto_llm_correct`, default on; disable with `AUTO_LLM_CORRECT=false`). Cascade: Alibaba Qwen (DashScope intl) → OpenCode Zen; `set_corrector("qwen"|"zen")` locks one provider. Long transcripts are corrected in parallel sentence-boundary chunks. Tests delete the API-key env vars to stub these backends. The prompt is Khmer-STT-specific — mishearings/hallucinations/loanwords — and conservative (never paraphrases). `/correct` re-runs it manually.
 
 ## Architecture
 
 - `app/main.py` — bot entrypoint + command registration (python-telegram-bot v22)
-- `app/bot/handlers.py` — `/v1` `/learn` `/learn_yt` `/correct` `/undo` `/stats`
+- `app/bot/handlers.py` — `/start` `/stats` `/v1` `/correct`
+- `app/services/subtitle_service.py` — V1 raw → `segments_to_text`/`segments_to_srt`, and LLM-corrected text → word-by-word SRT (`_char_align` Needleman–Wunsch + `_align_corrected_words` with merged-word splitting)
 - `app/services/transcription.py` (V1, default) — Google STT `latest_short`, 15s chunks, 2s overlap, subword token merging, overlap dedup, tail retranscription
-- `app/training/rule_extractor.py` → `auto_learn.py:apply_rules()` — extract rules from (STT, correct) pairs into `rules.json`
+- `app/services/llm_correction.py` — the single correction stage
+- `app/services/usage_service.py` — per-user transcription counts in `app/training/data/usage.json`
 - Settings: frozen `Settings` dataclass in `app/config/settings.py`, env loaded once at import.

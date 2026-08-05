@@ -1,171 +1,23 @@
-import os
-import re
 from typing import Any, Optional
 
 from app.models.schemas import Segment
-from app.utils.file_utils import read_json_with_lock
 
 MIN_DURATION = 0.060
 ADJUSTMENT_MS = 5
 
-RULES_PATH = os.path.join(os.path.dirname(__file__), "..", "training", "data", "rules.json")
-
-
-def _load_rules() -> dict[str, Any]:
-    data = read_json_with_lock(RULES_PATH)
-    if data:
-        return data
-    return {"word_replacements": {}, "compounds": [], "filler_words": []}
-
-
-_rules = _load_rules()
-
-WORD_REPLACEMENTS: dict[str, str] = _rules["word_replacements"]
-FILLER_WORDS: set[str] = set(_rules.get("filler_words", []))
-KHMER_COMPOUNDS: list[tuple[str, str, str]] = [tuple(c) for c in _rules["compounds"]]
-
-
-def reload_rules() -> None:
-    global WORD_REPLACEMENTS, FILLER_WORDS, KHMER_COMPOUNDS, _rules
-    _rules = _load_rules()
-    WORD_REPLACEMENTS = _rules["word_replacements"]
-    FILLER_WORDS = set(_rules.get("filler_words", []))
-    KHMER_COMPOUNDS = [tuple(c) for c in _rules["compounds"]]
-
-
-def _make_ci_lookup() -> dict[str, str]:
-    lookup = {}
-    for k, v in WORD_REPLACEMENTS.items():
-        if k and k[0].isascii():
-            lookup[k.lower()] = v
-    return lookup
+# Characters that make a Khmer word phonologically complete: independent
+# vowels (U+17A3–17B3), vowel signs, anusvara, reahmuk, yukaleapintu and
+# most diacritics (U+17B6–17D1) plus punctuation ។ ៕ ៖ ៗ. The coeng
+# (U+17D2) is deliberately excluded so fragments like 'ញ្ច' stay fragments.
+_KHMER_VOWELISH = set(range(0x17A3, 0x17D2))
+_KHMER_PUNCTUATION = set(range(0x17D4, 0x17D8))
 
 
 def _normalize_khmer_variants(text: str) -> str:
-    """Canonicalize common Khmer spelling variants for rule matching only
-    (never for output): 'ឲ' → 'ឱ', coeng 'ដ' (U+178A) → coeng 'ត' (U+178F).
-    E.g. 'ចាប់ផ្ដើម' and 'ចាប់ផ្តើម' match the same rule."""
+    """Canonicalize common Khmer spelling variants for alignment matching
+    only (never for output): 'ឲ' → 'ឱ', coeng 'ដ' (U+178A) → coeng 'ត'
+    (U+178F)."""
     return text.replace("ឲ", "ឱ").replace("្ដ", "្ត")
-
-
-def _make_khmer_variant_lookup() -> dict[str, str]:
-    return {_normalize_khmer_variants(k): v for k, v in WORD_REPLACEMENTS.items()}
-
-
-def remove_fillers(words: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Drop hallucinated filler words (e.g. repeated 'អ្នកទាំងអស់គ្នាគួរតែ')."""
-    if not words or not FILLER_WORDS:
-        return words
-    norm = {_normalize_khmer_variants(f) for f in FILLER_WORDS}
-    result = []
-    for w in words:
-        word = w.get("word", "")
-        if word in FILLER_WORDS or _normalize_khmer_variants(word) in norm:
-            continue
-        result.append(w)
-    return result
-
-
-def collapse_repeated_phrases(
-    words: list[dict[str, Any]],
-    max_ngram: int = 8,
-    min_repeats: int = 3,
-) -> list[dict[str, Any]]:
-    """Collapse consecutive repeated n-grams (STT hallucination loops).
-    Keeps the first occurrence with its timestamps, drops the repeats."""
-    if not words:
-        return []
-    n = len(words)
-    result: list[dict[str, Any]] = []
-    i = 0
-    while i < n:
-        collapsed = False
-        for k in range(min(max_ngram, n - i), 0, -1):
-            block = tuple(w["word"] for w in words[i : i + k])
-            j = i + k
-            count = 1
-            while j + k <= n and tuple(w["word"] for w in words[j : j + k]) == block:
-                count += 1
-                j += k
-            if count >= min_repeats:
-                result.extend(words[i : i + k])
-                i = j
-                collapsed = True
-                break
-        if not collapsed:
-            result.append(words[i])
-            i += 1
-    return result
-
-
-def replace_words(words: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    if not words:
-        return []
-    ci_lookup = _make_ci_lookup()
-    variant_lookup = _make_khmer_variant_lookup()
-    result = []
-    for w in words:
-        out = dict(w)
-        word = out["word"]
-        replacement = WORD_REPLACEMENTS.get(word)
-        if replacement is None and word and word[0].isascii():
-            replacement = ci_lookup.get(word.lower())
-        if replacement is None:
-            replacement = variant_lookup.get(_normalize_khmer_variants(word))
-        if replacement is not None:
-            if replacement == "":
-                continue
-            out["word"] = replacement
-        result.append(out)
-    return result
-
-
-def merge_khmer_compounds(words: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    if not words:
-        return []
-
-    pairs: dict[tuple[str, str], str] = {}
-    ci_pairs: dict[tuple[str, str], str] = {}
-    norm_pairs: dict[tuple[str, str], str] = {}
-    for first, second, compound in KHMER_COMPOUNDS:
-        pairs[(first, second)] = compound
-        if first and first[0].isascii() and second and second[0].isascii():
-            ci_pairs[(first.lower(), second.lower())] = compound
-        norm_pairs[(_normalize_khmer_variants(first), _normalize_khmer_variants(second))] = compound
-
-    result = list(words)
-    changed = True
-    while changed:
-        changed = False
-        merged: list[dict[str, Any]] = []
-        i = 0
-        while i < len(result):
-            current = result[i]
-            nxt = result[i + 1] if i + 1 < len(result) else None
-            match = None
-            if nxt is not None:
-                cur_word = current["word"]
-                nxt_word = nxt["word"]
-                match = pairs.get((cur_word, nxt_word))
-                if match is None and cur_word and cur_word[0].isascii():
-                    match = ci_pairs.get((cur_word.lower(), nxt_word.lower()))
-                if match is None:
-                    match = norm_pairs.get(
-                        (_normalize_khmer_variants(cur_word), _normalize_khmer_variants(nxt_word))
-                    )
-            if match is not None:
-                merged.append({
-                    "word": match,
-                    "start": current["start"],
-                    "end": nxt["end"],
-                })
-                i += 2
-                changed = True
-            else:
-                merged.append(current)
-                i += 1
-        result = merged
-    return result
 
 
 def format_timestamp(seconds: float) -> str:
@@ -251,101 +103,214 @@ def segments_to_text(segments: list[Segment]) -> str:
 
 def segments_to_srt(segments: list[Segment]) -> str:
     raw = [{"word": s.text, "start": s.start, "end": s.end} for s in segments]
-    raw = merge_khmer_compounds(raw)
     return generate_word_srt(raw)
 
 
-def corrected_text_to_srt(text: str, segments: list[Segment]) -> str:
-    """Build a word-by-word SRT from corrected text, locating each raw STT
-    token in the corrected text via ordered exact substring search and
-    reusing its original timestamps. Rewritten words (not found verbatim)
-    inherit the timestamps of the raw tokens between the found anchors."""
+def _char_align(text_a: str, text_b: str) -> list[int]:
+    """Global character-level alignment (Needleman–Wunsch). Returns, for
+    each char of text_a, the index of its matched char in text_b, or -1
+    for a gap. Globally optimal — unlike greedy substring search it cannot
+    desync on one missing/rewritten word and corrupt the tail."""
+    n, m = len(text_a), len(text_b)
+    if n == 0 or m == 0:
+        return [-1] * n
+    GAP, MATCH, MISMATCH = -2, 2, -1
+    score = [[0] * (m + 1) for _ in range(n + 1)]
+    for j in range(1, m + 1):
+        score[0][j] = GAP * j
+    for i in range(1, n + 1):
+        score[i][0] = GAP * i
+        ai = text_a[i - 1]
+        row = score[i]
+        prev_row = score[i - 1]
+        for j in range(1, m + 1):
+            diag = prev_row[j - 1] + (MATCH if ai == text_b[j - 1] else MISMATCH)
+            row[j] = max(diag, prev_row[j] + GAP, row[j - 1] + GAP)
+    a_to_b: list[int] = [-1] * n
+    i, j = n, m
+    while i > 0 or j > 0:
+        if i > 0 and j > 0:
+            diag = score[i - 1][j - 1] + (
+                MATCH if text_a[i - 1] == text_b[j - 1] else MISMATCH
+            )
+            if score[i][j] == diag:
+                a_to_b[i - 1] = j - 1
+                i -= 1
+                j -= 1
+                continue
+        if i > 0 and score[i][j] == score[i - 1][j] + GAP:
+            i -= 1
+            continue
+        j -= 1
+    return a_to_b
+
+
+def _is_complete_word(word: str) -> bool:
+    """True when a raw STT word looks like a complete word rather than a
+    fragment of a longer word split across segments. Khmer words are complete
+    when they carry a vowel sign or punctuation, or are subscript-stacked
+    words of 4+ chars ('អ្នក' has no vowel sign); non-Khmer words (Latin,
+    digits) are complete when multi-character."""
+    if not word:
+        return False
+    if any(ord(c) in _KHMER_VOWELISH or ord(c) in _KHMER_PUNCTUATION for c in word):
+        return True
+    if any(0x1780 <= ord(c) <= 0x17FF for c in word):
+        return "\u17D2" in word and len(word) >= 4
+    return len(word) >= 2
+
+
+def _align_corrected_words(text: str, segments: list[Segment]) -> list[dict[str, Any]]:
+    """Word-by-word timestamps for LLM-corrected text. The corrected text
+    is aligned to the raw STT text at character level (Needleman–Wunsch),
+    so merged fragment words ('ក ុំ ភ្ល' → 'កុំភ្លេច'), reworded phrases
+    and small insertions/deletions all inherit the raw words' real
+    timestamps. One SRT entry is emitted per raw word boundary — fragments
+    never leak into the output. When the LLM merges several complete words
+    into one unspaced string, the entry is split back into per-word entries
+    (e.g. 'ខ្ញុំជឿថា' over raw 'ខ្ញុំ ជឿ ថា'); splits only happen where
+    adjacent raw words match the corrected text verbatim, so reworded
+    stretches stay merged."""
     if not text or not segments:
-        return ""
+        return []
+    chunk_start = segments[0].start
+    chunk_end = segments[-1].end
     raw = [{"word": s.text or "", "start": s.start, "end": s.end} for s in segments]
-    text_norm = _normalize_khmer_variants(text)
+    parts = [_normalize_khmer_variants(w["word"]) for w in raw]
+    char_offsets: list[int] = []
+    pos = 0
+    for part in parts:
+        char_offsets.append(pos)
+        pos += len(part) + 1
+    b_chars = " ".join(parts)
+    b_word_of_char: list[int] = []
+    for idx, part in enumerate(parts):
+        b_word_of_char.extend([idx] * len(part))
+        if idx < len(parts) - 1:
+            b_word_of_char.append(idx)
 
-    spans: list[tuple[int, int, int]] = []
-    search_pos = 0
-    for idx, w in enumerate(raw):
-        word_norm = _normalize_khmer_variants(w["word"]).strip()
-        if not word_norm:
-            continue
-        pos = text_norm.find(word_norm, search_pos)
-        if pos == -1:
-            continue
-        spans.append((pos, pos + len(word_norm), idx))
-        search_pos = pos + len(word_norm)
+    a_norm = _normalize_khmer_variants(text)
+    a_to_b = _char_align(a_norm, b_chars)
 
-    token_of_char: list[Optional[int]] = [None] * len(text_norm)
+    def char_time(b_idx: int) -> float:
+        widx = b_word_of_char[b_idx]
+        w = raw[widx]
+        offset = b_idx - char_offsets[widx]
+        length = max(len(parts[widx]) - 1, 1)
+        if offset >= len(parts[widx]):
+            offset = len(parts[widx]) - 1
+        return w["start"] + (w["end"] - w["start"]) * offset / length
 
-    def _assign_gap(gap_start: int, gap_end: int, tokens: list[int]) -> None:
-        total = gap_end - gap_start
-        n = len(tokens)
-        if n == 0:
-            return
-        for i, tok in enumerate(tokens):
-            start = gap_start + i * total // n
-            end = gap_start + (i + 1) * total // n
-            for p in range(start, end):
-                token_of_char[p] = tok
-
-    cursor = 0
-    missing_start = 0
-    for span_ptr, (pos_start, pos_end, idx) in enumerate(spans):
-        if pos_start > cursor:
-            missing = list(range(missing_start, idx))
-            if missing:
-                _assign_gap(cursor, pos_start, missing)
-            else:
-                for p in range(cursor, pos_start):
-                    token_of_char[p] = spans[span_ptr - 1][2] if span_ptr > 0 else idx
-            cursor = pos_start
-        for p in range(pos_start, pos_end):
-            token_of_char[p] = idx
-        cursor = pos_end
-        missing_start = idx + 1
-
-    if cursor < len(text_norm):
-        missing = list(range(missing_start, len(raw)))
-        if missing:
-            _assign_gap(cursor, len(text_norm), missing)
-        else:
-            last_tok = spans[-1][2] if spans else 0
-            for p in range(cursor, len(text_norm)):
-                token_of_char[p] = last_tok
+    n = len(a_norm)
+    times: list[Optional[float]] = [None] * n
+    for i, b in enumerate(a_to_b):
+        if b >= 0:
+            times[i] = char_time(b)
 
     tokens: list[dict[str, Any]] = []
-    cur_word = ""
-    cur_token_indices: list[int] = []
+    i = 0
+    prev_time: Optional[float] = None
+    while i < n:
+        while i < n and a_norm[i] == " ":
+            i += 1
+        if i >= n:
+            break
+        j = i
+        while j < n and a_norm[j] != " ":
+            j += 1
+        word = text[i:j]
+        known = [t for t in times[i:j] if t is not None]
+        if known:
+            start = min(known)
+            end = max(known)
+        else:
+            nxt: Optional[float] = None
+            for k in range(j, n):
+                if times[k] is not None:
+                    nxt = times[k]
+                    break
+            start = prev_time if prev_time is not None else chunk_start
+            end = nxt if nxt is not None else chunk_end
+        if start == end:
+            end = start + MIN_DURATION
 
-    def flush() -> None:
-        nonlocal cur_word, cur_token_indices
-        if not cur_word:
-            return
-        used = [raw[i] for i in sorted(set(cur_token_indices))]
-        tokens.append(
-            {
-                "word": cur_word,
-                "start": min(w["start"] for w in used),
-                "end": max(w["end"] for w in used),
-            }
-        )
-        cur_word = ""
-        cur_token_indices = []
+        covered = sorted({b_word_of_char[a_to_b[k]] for k in range(i, j) if a_to_b[k] >= 0})
+        split_at = []
+        if len(covered) >= 2:
+            spans: dict[int, list[int]] = {w: [] for w in covered}
+            for k in range(i, j):
+                b = a_to_b[k]
+                if b >= 0:
+                    spans[b_word_of_char[b]].append(k)
+            for m in range(len(covered) - 1):
+                w1, w2 = covered[m], covered[m + 1]
+                if not (_is_complete_word(parts[w1]) and _is_complete_word(parts[w2])):
+                    continue
+                ks1, ks2 = spans[w1], spans[w2]
+                t2 = "".join(a_norm[k] for k in ks2).rstrip("។៕៖!?.,")
+                if t2 == parts[w2] and ks1[-1] + 1 == ks2[0]:
+                    split_at.append(m)
+        if split_at:
+            gid: dict[int, int] = {}
+            cur = 0
+            for m, w in enumerate(covered):
+                gid[w] = cur
+                if m in split_at:
+                    cur += 1
+            groups: list[list[str]] = [[] for _ in range(cur + 1)]
+            pending: list[str] = []
+            for k in range(i, j):
+                b = a_to_b[k]
+                if b >= 0:
+                    g = gid[b_word_of_char[b]]
+                    if pending:
+                        groups[g].extend(pending)
+                        pending = []
+                    groups[g].append(text[k])
+                else:
+                    pending.append(text[k])
+            if pending:
+                groups[-1].extend(pending)
+            for g, chars in enumerate(groups):
+                if not chars:
+                    continue
+                gwords = [w for w in covered if gid[w] == g]
+                gstart = raw[gwords[0]]["start"]
+                gend = raw[gwords[-1]]["end"]
+                if gstart == gend:
+                    gend = gstart + MIN_DURATION
+                tokens.append({"word": "".join(chars), "start": gstart, "end": gend})
+                prev_time = gend
+        else:
+            tokens.append({"word": word, "start": start, "end": end})
+            prev_time = end
+        i = j
+    return tokens
 
-    prev_token: Optional[int] = None
-    for c, t in zip(text, token_of_char):
-        if t is None:
+
+def corrected_text_to_srt(text: str, segments: list[Segment]) -> str:
+    """Build a word-by-word SRT from corrected text, aligning it against the
+    raw STT segments' timestamps."""
+    tokens = _align_corrected_words(text, segments)
+    if not tokens:
+        return ""
+    return generate_word_srt(tokens)
+
+
+def corrected_chunks_to_srt(chunks: list[tuple[str, list[Segment]]]) -> str:
+    """Build one continuous word-by-word SRT from several independently
+    corrected (text, raw_segments) chunks. Each chunk's corrected text is
+    aligned to its raw words by character-level sequence alignment, so a
+    bad match in one chunk can't drag down the timing of unrelated later
+    chunks — unlike aligning the whole transcript in one pass."""
+    tokens: list[dict[str, Any]] = []
+    for chunk_text, chunk_segments in chunks:
+        if not chunk_text or not chunk_segments:
             continue
-        if prev_token is not None and t != prev_token:
-            flush()
-        cur_word += c
-        cur_token_indices.append(t)
-        prev_token = t
-    flush()
-
-    return generate_word_srt(merge_khmer_compounds(tokens))
+        tokens.extend(_align_corrected_words(chunk_text, chunk_segments))
+    if not tokens:
+        return ""
+    return generate_word_srt(tokens)
 
 
 def segments_to_vtt(segments: list[Segment]) -> str:

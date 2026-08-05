@@ -21,10 +21,13 @@ Fix ONLY clear STT errors:
 - HALLUCINATIONS — delete inserted nonsense that repeats at sentence starts, e.g. "!ByeBye!", "អ្នកទាំងអស់គ្នាគួរតែ", "បើសិន", "ដំណឹង មួយ នេះ" (when it is not the real content), any repeated gibberish.
 - MISHEARD WORDS — use the word that fits the context: "សមត្ថភាព" → "សុវត្ថិភាព" (safety), "ចេះ រំលែក បន្តិច យោបល់" → "ចែករំលែក មតិយោបល់", "ហើយហ្ន" → "អញ្ចឹង", "បន្ទឹង" → "រឹតបន្តឹង".
 - SPLIT COMPOUNDS — join words that belong together: "ការ ប្រើប្រាស់" → "ការប្រើប្រាស់", "ចាប់ ផ្ដើម" → "ចាប់ផ្ដើម", "សហភាព អឺរ៉ុប" → "សហភាពអឺរ៉ុប", "ពិភព លោក" → "ពិភពលោក", "ទំនួល ខុស ត្រូវ" → "ទំនួលខុសត្រូវ".
-- ENGLISH LOANWORDS — Khmer-syllable renderings → real English: "ឆាត ជីវិធី ចុយ ម្នាយ" → "ChatGPT", "ឆាតជីវធី" → "ChatGPT", "ចូវ មីណាយ" → "Gemini", "anac" → "AI Act", "ឌីហ្វេក" → "DeepFake", "am"/"an" → "AI" (when it means AI).
+- FRAGMENTS — merge consecutive character fragments into complete words (STT splits words into pieces when it is unsure of Khmer text): "អ ញ្ច ឹង" → "អញ្ចឹង", "ក ុំ ភ្ល េច ចែក" → "កុំភ្លេចចែក", "រំ លែក" → "រំលែក", "មត ិរប ស់" → "មតិរបស់", "ខ ង ក រ្ រ ោ យ" → "ខាងក្រោយ". Apply generally: whenever two or more short tokens spell out a real Khmer word when joined, join them.
+- ENGLISH LOANWORDS — Khmer-syllable renderings of English words/acronyms/names → real English spelling, even ones not listed here (use context to judge): "ឆាត ជីវិធី ចុយ ម្នាយ" → "ChatGPT", "ឆាតជីវធី" → "ChatGPT", "ចូវ មីណាយ" → "Gemini", "anac" → "AI Act", "ឌីហ្វេក" → "DeepFake", "am"/"an" → "AI" (when it means AI), "យូអិន" → "UN", "យូអេស" → "US", "អឺយូ" → "EU". Apply this rule generally to any Khmer phonetic spelling of a known English organization, tech term, or acronym, not just the examples listed.
 - SPELLING — "ឲ្យ" → "ឱ្យ".
 
 CRITICAL: Keep every other word exactly as written. Do NOT paraphrase, reorder, or add content that was not said. Preserve the meaning and sentence structure.
+
+FORMATTING: Separate every word with a space. Never merge two words into one unspaced string. Always keep sentence-ending punctuation (។ ! ?) attached to the preceding word, then one space.
 
 Output ONLY the corrected text, no explanations.
 
@@ -183,3 +186,71 @@ def correct_text(text: str) -> str:
         )
         return _correct_via_cascade(text)
     return joined
+
+
+def _is_separator_only(segs: list) -> bool:
+    return bool(segs) and all(
+        seg.text is not None and _CHUNK_SEP_RE.fullmatch(seg.text.strip())
+        for seg in segs
+    )
+
+
+def _split_segment_chunks(segments: list) -> list[list]:
+    """Group raw STT segments into sentence-safe chunks (same boundary rule
+    as _split_chunks, but keeping each segment's timestamp attached) so
+    correction and SRT re-alignment can happen chunk-by-chunk instead of
+    over the whole transcript at once."""
+    chunks: list[list] = []
+    cur: list = []
+    cur_len = 0
+    pending: list = []
+    pending_len = 0
+    for seg in segments:
+        pending.append(seg)
+        pending_len += len(seg.text) + 1
+        if _CHUNK_SEP_RE.search(seg.text):
+            if (
+                cur
+                and cur_len + pending_len > CHUNK_MAX_CHARS
+                and not _is_separator_only(pending)
+            ):
+                chunks.append(cur)
+                cur, cur_len = [], 0
+            cur.extend(pending)
+            cur_len += pending_len
+            pending, pending_len = [], 0
+        elif cur_len + pending_len > CHUNK_MAX_CHARS:
+            if cur:
+                chunks.append(cur)
+            cur, cur_len = pending, pending_len
+            pending, pending_len = [], 0
+    if pending:
+        cur.extend(pending)
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def correct_segments(segments: list) -> list[tuple[str, list]]:
+    """Correct raw STT segments in sentence-safe chunks, returning
+    (corrected_text, original_segments) pairs so SRT timing can be
+    rebuilt per chunk — bounding correction/alignment drift to a single
+    chunk instead of letting it desync the rest of the transcript."""
+    if not segments:
+        return []
+    full_text = " ".join(s.text for s in segments)
+    if len(full_text) < CHUNK_MIN_CHARS:
+        return [(_correct_via_cascade(full_text), segments)]
+
+    chunks = _split_segment_chunks(segments)
+    if len(chunks) < 2:
+        return [(_correct_via_cascade(full_text), segments)]
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    texts = [" ".join(s.text for s in chunk) for chunk in chunks]
+    logger.info("Chunked correction: %d chunks, %d chars", len(chunks), len(full_text))
+    workers = min(CHUNK_MAX_WORKERS, len(chunks))
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        corrected_texts = list(executor.map(_correct_via_cascade, texts))
+    return list(zip(corrected_texts, chunks))

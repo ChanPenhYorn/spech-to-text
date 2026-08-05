@@ -48,14 +48,117 @@ def test_corrected_text_to_srt_no_mid_word_fragments():
         l for l in result.splitlines()
         if l.strip() and "-->" not in l and not l.strip().isdigit()
     ]
-    assert entries == ["រុស្ស៊ី", "មួយ", "អាច"]
-    assert "00:00:00,000 --> 00:00:00,860" in result
+    assert entries == ["រុស្ស៊ីមួយ", "អាច"]
+    assert "00:00:00,000 --> 00:00:01,000" in result
     assert "00:00:01,000 --> 00:00:01,300" in result
+
+
+def test_corrected_text_to_srt_splits_merged_complete_words():
+    segs = [Segment(float(i), float(i + 1), w) for i, w in enumerate(
+        ["ខ្ញុំ", "ជឿ", "ថា", "ពណ៌", "ថៃ", "ហ្នឹង"])]
+    result = corrected_text_to_srt("ខ្ញុំជឿថាពណ៌ថៃហ្នឹង", segs)
+    entries = [
+        l for l in result.splitlines()
+        if l.strip() and "-->" not in l and not l.strip().isdigit()
+    ]
+    assert entries == ["ខ្ញុំ", "ជឿ", "ថា", "ពណ៌", "ថៃ", "ហ្នឹង"]
+    assert "00:00:00,000 --> 00:00:01,000" in result
+    assert "00:00:03,000 --> 00:00:04,000" in result
+    assert "00:00:05,000 --> 00:00:06,000" in result
+
+
+def test_corrected_text_to_srt_fragment_word_stays_merged():
+    segs = [Segment(0.0, 1.0, "អ"), Segment(1.0, 2.0, "ញ្ច"), Segment(2.0, 3.0, "ឹង")]
+    result = corrected_text_to_srt("អញ្ចឹង", segs)
+    entries = [
+        l for l in result.splitlines()
+        if l.strip() and "-->" not in l and not l.strip().isdigit()
+    ]
+    assert entries == ["អញ្ចឹង"]
+    assert "00:00:00,000 --> 00:00:03,000" in result
+
+
+def test_corrected_text_to_srt_splits_partial_merge():
+    segs = [Segment(0.0, 1.0, "កុំ"), Segment(1.0, 2.0, "ភ្លេច")]
+    result = corrected_text_to_srt("កុំភ្លេច", segs)
+    entries = [
+        l for l in result.splitlines()
+        if l.strip() and "-->" not in l and not l.strip().isdigit()
+    ]
+    assert entries == ["កុំ", "ភ្លេច"]
+    assert "00:00:00,000 --> 00:00:01,000" in result
+    assert "00:00:01,000 --> 00:00:02,000" in result
+
+
+def test_corrected_text_to_srt_splits_vowelless_word():
+    segs = [Segment(0.0, 1.0, "សួស្តី"), Segment(1.0, 2.0, "អ្នក"), Segment(2.0, 3.0, "ទាំង")]
+    result = corrected_text_to_srt("សួស្តីអ្នកទាំង", segs)
+    entries = [
+        l for l in result.splitlines()
+        if l.strip() and "-->" not in l and not l.strip().isdigit()
+    ]
+    assert entries == ["សួស្តី", "អ្នក", "ទាំង"]
+    assert "00:00:01,000 --> 00:00:02,000" in result
+
+
+def test_corrected_text_to_srt_split_skips_reworded_stretch():
+    segs = [Segment(0.0, 1.0, "របស់"), Segment(1.0, 2.0, "អង្គការ"),
+            Segment(2.0, 3.0, "សហប្រជាជាតិ"), Segment(3.0, 4.0, "មាន")]
+    result = corrected_text_to_srt("របស់បង្ការសហប្រជាជាតិមាន", segs)
+    entries = [
+        l for l in result.splitlines()
+        if l.strip() and "-->" not in l and not l.strip().isdigit()
+    ]
+    assert entries == ["របស់បង្ការ", "សហប្រជាជាតិ", "មាន"]
+    assert "00:00:02,000 --> 00:00:03,000" in result
 
 
 def test_corrected_text_to_srt_empty():
     assert corrected_text_to_srt("", [Segment(0.0, 1.0, "x")]) == ""
     assert corrected_text_to_srt("text", []) == ""
+
+
+def test_corrected_chunks_to_srt_word_by_word_from_fragments():
+    from app.services.subtitle_service import corrected_chunks_to_srt
+    raw = [
+        Segment(0.0, 1.0, "ក"),
+        Segment(1.0, 2.0, "ុំ"),
+        Segment(2.0, 3.0, "ភ្លេច"),
+        Segment(3.0, 4.0, "នៅ"),
+        Segment(4.0, 5.0, "ខាង"),
+        Segment(5.0, 6.0, "ក្រោយ"),
+    ]
+    corrected = "កុំភ្លេច នៅខាងក្រោយ។"
+    result = corrected_chunks_to_srt([(corrected, raw)])
+    entries = [
+        l for l in result.splitlines()
+        if l.strip() and "-->" not in l and not l.strip().isdigit()
+    ]
+    assert entries == ["កុំ", "ភ្លេច", "នៅ", "ខាង", "ក្រោយ។"]
+    assert "00:00:00,000 --> 00:00:02,000" in result
+    assert "00:00:02,000 --> 00:00:03,000" in result
+    assert "00:00:03,000 --> 00:00:04,000" in result
+    assert "00:00:05,000 --> 00:00:06,000" in result
+
+
+def test_corrected_chunks_to_srt_reworded_word_keeps_raw_timing():
+    from app.services.subtitle_service import corrected_chunks_to_srt
+    raw = [Segment(0.0, 1.0, "ចែម"), Segment(1.0, 2.0, "លេខ"), Segment(2.0, 3.0, "មតិ")]
+    corrected = "ចែករំលែកមតិ"
+    result = corrected_chunks_to_srt([(corrected, raw)])
+    entries = [
+        l for l in result.splitlines()
+        if l.strip() and "-->" not in l and not l.strip().isdigit()
+    ]
+    assert entries == ["ចែករំលែក", "មតិ"]
+    assert "00:00:00,000 --> 00:00:02,000" in result
+    assert "00:00:02,000 --> 00:00:03,000" in result
+
+
+def test_corrected_chunks_to_srt_empty():
+    from app.services.subtitle_service import corrected_chunks_to_srt
+    assert corrected_chunks_to_srt([]) == ""
+    assert corrected_chunks_to_srt([("", [Segment(0.0, 1.0, "x")])]) == ""
 
 
 def test_format_timestamp():
@@ -91,31 +194,6 @@ def test_segments_to_vtt():
     assert result.startswith("WEBVTT")
     assert "00:00:00.000 --> 00:00:01.000" in result
     assert "Hello" in result
-
-
-def test_replace_words():
-    from app.services.subtitle_service import replace_words
-    words = [{"word": "ហ្វេសប៊ុក", "start": 0.0, "end": 1.0}]
-    result = replace_words(words)
-    assert result[0]["word"] == "Facebook"
-
-
-def test_replace_words_case_insensitive():
-    from app.services.subtitle_service import replace_words
-    words = [{"word": "ហ្វេសប៊ុក", "start": 0.0, "end": 1.0}]
-    result = replace_words(words)
-    assert result[0]["word"] == "Facebook"
-
-
-def test_merge_khmer_compounds():
-    from app.services.subtitle_service import merge_khmer_compounds
-    words = [
-        {"word": "សាលា", "start": 0.0, "end": 0.5},
-        {"word": "រៀន", "start": 0.5, "end": 1.0},
-    ]
-    result = merge_khmer_compounds(words)
-    assert len(result) > 0
-    assert all(isinstance(w, dict) for w in result)
 
 
 def test_normalize_timestamps():
@@ -174,89 +252,6 @@ def test_save_srt(tmp_path):
     save_srt(p, "1\n00:00:00,000 --> 00:00:01,000\nHello\n")
     with open(p) as f:
         assert "Hello" in f.read()
-
-
-def test_remove_fillers(monkeypatch):
-    import app.services.subtitle_service as ss
-    monkeypatch.setattr(ss, "FILLER_WORDS", {"អ្នកទាំងអស់គ្នាគួរតែ"})
-    words = [
-        {"word": "អ្នកទាំងអស់គ្នាគួរតែ", "start": 0.0, "end": 1.0},
-        {"word": "ប្រើប្រាស់", "start": 1.0, "end": 2.0},
-    ]
-    result = ss.remove_fillers(words)
-    assert [w["word"] for w in result] == ["ប្រើប្រាស់"]
-
-
-def test_remove_fillers_empty_list():
-    import app.services.subtitle_service as ss
-    assert ss.remove_fillers([]) == []
-
-
-def test_collapse_repeated_phrases():
-    import app.services.subtitle_service as ss
-    words = [
-        {"word": "ហើយហ្ន", "start": 0.0, "end": 1.0},
-        {"word": "ហើយហ្ន", "start": 1.0, "end": 2.0},
-        {"word": "ហើយហ្ន", "start": 2.0, "end": 3.0},
-        {"word": "ច្បាប់", "start": 3.0, "end": 4.0},
-    ]
-    result = ss.collapse_repeated_phrases(words)
-    assert [w["word"] for w in result] == ["ហើយហ្ន", "ច្បាប់"]
-
-
-def test_collapse_repeated_multiword_phrase():
-    import app.services.subtitle_service as ss
-    phrase = [{"word": f"w{i}", "start": float(i), "end": float(i + 1)} for i in range(3)]
-    words = phrase * 3
-    result = ss.collapse_repeated_phrases(words)
-    assert result == phrase
-
-
-def test_collapse_repeated_keeps_double_repeat():
-    import app.services.subtitle_service as ss
-    words = [{"word": "ណាស់", "start": 0.0, "end": 1.0},
-             {"word": "ណាស់", "start": 1.0, "end": 2.0},
-             {"word": "ល្អ", "start": 2.0, "end": 3.0}]
-    result = ss.collapse_repeated_phrases(words)
-    assert [w["word"] for w in result] == ["ណាស់", "ណាស់", "ល្អ"]
-
-
-def test_replace_words_khmer_variant(monkeypatch):
-    import app.services.subtitle_service as ss
-    monkeypatch.setattr(ss, "WORD_REPLACEMENTS", {"ចាប់ផ្តើម": "START"})
-    words = [{"word": "ចាប់ផ្ដើម", "start": 0.0, "end": 1.0}]
-    result = ss.replace_words(words)
-    assert result[0]["word"] == "START"
-
-
-def test_merge_khmer_compounds_variant(monkeypatch):
-    import app.services.subtitle_service as ss
-    monkeypatch.setattr(ss, "KHMER_COMPOUNDS", [("ចាប់", "ផ្តើម", "ចាប់ផ្តើម")])
-    words = [
-        {"word": "ចាប់", "start": 0.0, "end": 0.5},
-        {"word": "ផ្ដើម", "start": 0.5, "end": 1.0},
-    ]
-    result = ss.merge_khmer_compounds(words)
-    assert [w["word"] for w in result] == ["ចាប់ផ្តើម"]
-
-
-def test_merge_khmer_compounds_cascades(monkeypatch):
-    import app.services.subtitle_service as ss
-    monkeypatch.setattr(ss, "KHMER_COMPOUNDS", [
-        ("ឆាត", "ជីវិធី", "ឆាតជីវិធី"),
-        ("ឆាតជីវិធី", "ចុយ", "ឆាតជីវិធីចុយ"),
-        ("ឆាតជីវិធីចុយ", "ម្នាយ", "ChatGPT"),
-    ])
-    words = [
-        {"word": "ឆាត", "start": 0.0, "end": 0.25},
-        {"word": "ជីវិធី", "start": 0.25, "end": 0.5},
-        {"word": "ចុយ", "start": 0.5, "end": 0.75},
-        {"word": "ម្នាយ", "start": 0.75, "end": 1.0},
-    ]
-    result = ss.merge_khmer_compounds(words)
-    assert [w["word"] for w in result] == ["ChatGPT"]
-    assert result[0]["start"] == 0.0
-    assert result[0]["end"] == 1.0
 
 
 def test_normalize_khmer_variants():

@@ -1,17 +1,19 @@
 # Speech-to-Text Khmer Bot — Project Init
 
 ## Overview
-Telegram bot that transcribes Khmer audio using Google STT V1 (`latest_short` model) with rule-based post-processing and auto-learning pipeline.
+Telegram bot that transcribes Khmer audio using Google STT V1 (`latest_short` model), corrects the text with an LLM (AI-only — no rule tables, no auto-learn), and produces word-by-word SRT with real timestamps.
 
 ## Architecture
 
 ### Pipeline
 ```
 Audio (.m4a/.mp3/.wav/.ogg)
+  → ffmpeg 16kHz mono WAV
   → Google STT latest_short (15s chunks, 2s overlap, subword token merging)
-  → replace_words() — 35+ WORD_REPLACEMENTS (single-word error fixes)
-  → merge_khmer_compounds() — 90+ KHMER_COMPOUNDS (multi-pass until stable)
-  → SRT + plain text output
+  → overlap dedup → timestamp normalization (no text rules)
+  → LLM correction (auto, per sentence-safe chunk)
+  → _align_corrected_words (char-level Needleman–Wunsch + merged-word splitting)
+  → word-by-word SRT + plain text output
 ```
 
 ### Key Files
@@ -19,28 +21,21 @@ Audio (.m4a/.mp3/.wav/.ogg)
 | File | Purpose |
 |------|---------|
 | `app/main.py` | Bot entry point, command registration |
-| `app/bot/handlers.py` | Telegram handlers: /start, /v1, /learn, /learn_yt |
+| `app/bot/handlers.py` | Telegram handlers: /start, /stats, /v1, /correct |
 | `app/services/transcription.py` | V1 engine: Google STT latest_short, chunking, overlap dedup |
-| `app/services/subtitle_service.py` | WORD_REPLACEMENTS (dict) + KHMER_COMPOUNDS (list) + merge logic |
-| `app/services/word_timestamp_processor.py` | Orchestrates replace_words → merge_khmer_compounds |
-| `app/services/llm_correction.py` | LLM correction (OpenRouter/DeepSeek/Gemini/Ollama) — currently disabled |
-| `app/services/learner.py` | Loads fine-tuned Qwen2.5-0.5B model for correction |
-| `app/training/rule_extractor.py` | Auto-extracts WORD_REPLACEMENTS + COMPOUNDS from (STT, correct) pairs |
-| `app/training/learn_from_audio.py` | CLI tool: compare audio STT vs correct text, show/report diffs |
-| `app/training/auto_learn.py` | Auto-apply rules to subtitle_service.py + auto-restart |
-| `app/training/train_model.py` | LoRA fine-tune Qwen2.5-0.5B on collected pairs |
-| `app/training/seed_data.py` | Seed initial training pairs |
-| `app/training/auto_scheduler.py` | Periodic YouTube scraper + auto-learn |
-| `app/run.py` | Combined launcher (bot + background scheduler) |
+| `app/services/subtitle_service.py` | V1 raw → text/SRT; LLM-corrected text → word-by-word SRT (`_char_align` + `_align_corrected_words`) |
+| `app/services/word_timestamp_processor.py` | Timestamp normalization only (clamps negative durations) |
+| `app/services/llm_correction.py` | The single correction stage (Qwen → OpenCode Zen cascade) |
+| `app/services/usage_service.py` | Per-user transcription counts (`app/training/data/usage.json`) |
 
 ## Bot Commands
 
 | Command | Description |
 |---------|-------------|
 | `/start` | Welcome + engine info |
-| `/v1` | Google STT standard (default — best quality) |
-| `/learn <correct text>` | After sending audio, provide correct text → auto-extracts rules + restarts |
-| `/learn_yt <YouTube URL>` | Download audio + Khmer captions → compare → auto-learn + restart |
+| `/stats` | Engine + correction status |
+| `/v1` | Google STT standard (default) |
+| `/correct` | Re-run LLM correction on last STT |
 
 ## STT Engine Details
 
@@ -51,52 +46,17 @@ Audio (.m4a/.mp3/.wav/.ogg)
 - Overlap dedup: skip words with `start < prev_last_end`
 - Audio: ffmpeg conversion to 16kHz mono WAV (no loudnorm — caused regressions)
 
-## Rule-Based Post-Processing
+## Correction (AI-only)
 
-### WORD_REPLACEMENTS (~35 entries)
-Single word fixes: `"ប្រេងសារ" → "ប្រេងសាំង", "រុយ" → "Reuters"`, etc.
+- The LLM prompt (`CORRECTION_PROMPT` in `llm_correction.py`) handles: hallucination deletion (e.g. `!ByeBye!`), misheard words, fragment merging, compound joining, English loanwords, Khmer spelling. It never paraphrases.
+- Backend cascade: Alibaba Qwen (DashScope intl, `qwen-plus`) → OpenCode Zen (`deepseek-v4-flash-free`). `LLM_CORRECTOR=qwen|zen` locks one provider.
+- Long transcripts are corrected in parallel sentence-boundary chunks (≤450 chars, ≤4 workers).
+- The rule-based post-processing / auto-learn system was **removed**: auto-learned compounds corrupted correct LLM output (a learned rule replaced real content `អ្នក ទាំងអស់គ្នា` with the STT artifact `!ByeBye!`).
 
-### KHMER_COMPOUNDS (~90 entries)
-Adjacent word pair mergers: `("មិន", "ដែល", "មិនដែល")`, `("មិនដែល", "សង្គម", "បណ្ដាញសង្គម")`
+## Word-by-Word SRT
 
-### merge_khmer_compounds
-Multi-pass loop (while changed) — enables cascading merges:
-- Pass 1: `មិន` + `ដែល` → `មិនដែល`
-- Pass 2: `មិនដែល` + `សង្គម` → `បណ្ដាញសង្គម`
-
-## Auto-Learning
-
-### Data Format
-`app/training/data/pairs.jsonl` — JSONL with `{"input": "STT output", "output": "correct text"}`
-
-### Auto-Extract Rules
-`rule_extractor.py` — character-level diff between stripped texts, maps differences back to STT words, extracts WORD_REPLACEMENTS + COMPOUNDS candidates
-
-### Auto-Apply
-`auto_learn.py:apply_rules()` — reads current subtitle_service.py, finds `WORD_REPLACEMENTS` dict and `KHMER_COMPOUNDS` list via marker + `=` sign + bracket matching, injects new entries before closing bracket, deduplicates by string check
-
-### Bot Restart
-After rule injection, bot calls `os.execvp()` to restart itself (hot reload)
-
-## Training (Fine-Tuning)
-
-### Qwen2.5-0.5B-Instruct + LoRA
-- Requires 5+ pairs minimum
-- Runs on MPS (Apple Silicon GPU) ~60s for 20 epochs
-- Peft LoRA: r=4, target q_proj+v_proj
-- Chat template with system/user/assistant roles
-- Saved to `app/training/adapters/khmer_corrector/`
-
-Commands:
-```bash
-python -m app.training.train_model
-```
-
-## Known Limitations
-- Severe STT hallucinations (e.g., `ជើងបានចូលវីដេអូនៅទឹក` → should be `Comment`) cannot be fixed by rules or LLM
-- Auto-extraction from <10 pairs produces noisy results; needs 50+ pairs to be reliable
-- YouTube learning requires manually uploaded Khmer subtitles (auto-captions insufficient)
-- Fine-tuned model needs 50+ pairs to be useful; with only 2 pairs it overfits
+- Corrected words are aligned to raw STT words by global character-level Needleman–Wunsch (`_char_align`), so fragments, reworded phrases, insertions/deletions inherit real timestamps.
+- One SRT entry per corrected word; a merged LLM token is split back into per-word entries only where the split word matches verbatim, is contiguous, and both raw words are phonologically complete (`_is_complete_word`).
 
 ## Setup on New PC
 
@@ -105,12 +65,12 @@ python -m app.training.train_model
 git clone <repo> && cd spech-to-text
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+brew install ffmpeg
 
 # Environment
 cp .env.example .env
-# Edit .env: BOT_TOKEN, GOOGLE_APPLICATION_CREDENTIALS
+# Edit .env: BOT_TOKEN, GOOGLE_APPLICATION_CREDENTIALS, QWEN_API_KEY (and/or OPENCODE_ZEN_API_KEY)
 
 # Run
-python -m app.main           # Bot only
-python -m app.run            # Bot + auto-scheduler
+python -m app.main
 ```
