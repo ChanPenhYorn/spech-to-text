@@ -56,11 +56,9 @@ Rules are now stored in `app/training/data/rules.json` instead of hardcoded in P
 - **`undo_last_rules()`** restores backup from `rules.json.bak`
 - **Case-insensitive matching** for English words in both `replace_words()` and `merge_khmer_compounds()`
 
-### Three STT Engines
+### STT Engine
 
 - **V1** (`transcription.py`): Default and best. Google STT `latest_short`, chunked at 15s with 2s overlap. Has tail-retranscription logic for audio that gets truncated. Accepts optional `progress_callback`.
-- **V2** (`transcription_v2.py`): Google STT V2 `latest_long`. Uses a hardcoded recognizer name.
-- **V3** (`transcription_whisper.py`): faster-whisper Khmer model. VAD filter enabled, `beam_size=5`, word-level timestamps.
 
 ### Bot Commands
 
@@ -69,8 +67,6 @@ Rules are now stored in `app/training/data/rules.json` instead of hardcoded in P
 | `/start` | Welcome + engine info |
 | `/stats` | Rules count, training pairs, model status |
 | `/v1` | Google STT standard (default) |
-| `/v2` | Google STT latest_long |
-| `/v3` | Whisper Khmer |
 | `/learn <correct text>` | Compare last STT with correct text → auto-extract rules |
 | `/learn_yt <URL>` | Download YouTube audio + captions → compare → learn |
 | `/correct` | Re-process last STT through LLM correction |

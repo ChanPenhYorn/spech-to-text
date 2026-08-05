@@ -3,9 +3,7 @@ from typing import Any, Optional
 from app.models.schemas import Segment
 from app.services.subtitle_service import (
     collapse_repeated_phrases,
-    merge_khmer_compounds,
     remove_fillers,
-    replace_words,
 )
 
 MIN_DURATION = 0.060
@@ -60,11 +58,5 @@ def process_segments(
     words = collapse_repeated_phrases(words)
 
     words = remove_fillers(words)
-
-    words = replace_words(words)
-
-    words = merge_khmer_compounds(words)
-
-    words = replace_words(words)
 
     return _from_word_dicts(words)

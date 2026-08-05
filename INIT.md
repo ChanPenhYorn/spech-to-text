@@ -19,7 +19,7 @@ Audio (.m4a/.mp3/.wav/.ogg)
 | File | Purpose |
 |------|---------|
 | `app/main.py` | Bot entry point, command registration |
-| `app/bot/handlers.py` | Telegram handlers: /start, /v1, /v2, /v3, /learn, /learn_yt |
+| `app/bot/handlers.py` | Telegram handlers: /start, /v1, /learn, /learn_yt |
 | `app/services/transcription.py` | V1 engine: Google STT latest_short, chunking, overlap dedup |
 | `app/services/subtitle_service.py` | WORD_REPLACEMENTS (dict) + KHMER_COMPOUNDS (list) + merge logic |
 | `app/services/word_timestamp_processor.py` | Orchestrates replace_words → merge_khmer_compounds |
@@ -39,8 +39,6 @@ Audio (.m4a/.mp3/.wav/.ogg)
 |---------|-------------|
 | `/start` | Welcome + engine info |
 | `/v1` | Google STT standard (default — best quality) |
-| `/v2` | Google STT latest_long |
-| `/v3` | Whisper Khmer (experimental, broken) |
 | `/learn <correct text>` | After sending audio, provide correct text → auto-extracts rules + restarts |
 | `/learn_yt <YouTube URL>` | Download audio + Khmer captions → compare → auto-learn + restart |
 

@@ -37,8 +37,7 @@ No linter, formatter, typechecker, or CI exists — there is nothing to run afte
 ## Architecture
 
 - `app/main.py` — bot entrypoint + command registration (python-telegram-bot v22)
-- `app/bot/handlers.py` — `/v1` `/v2` `/v3` `/learn` `/learn_yt` `/correct` `/undo` `/stats`
+- `app/bot/handlers.py` — `/v1` `/learn` `/learn_yt` `/correct` `/undo` `/stats`
 - `app/services/transcription.py` (V1, default) — Google STT `latest_short`, 15s chunks, 2s overlap, subword token merging, overlap dedup, tail retranscription
-- `app/services/transcription_v2.py` — `latest_long`; `transcription_whisper.py` — faster-whisper Khmer (V3)
 - `app/training/rule_extractor.py` → `auto_learn.py:apply_rules()` — extract rules from (STT, correct) pairs into `rules.json`
 - Settings: frozen `Settings` dataclass in `app/config/settings.py`, env loaded once at import.

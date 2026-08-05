@@ -176,18 +176,6 @@ def test_save_srt(tmp_path):
         assert "Hello" in f.read()
 
 
-def test_append_rules():
-    from app.services.subtitle_service import append_rules
-    added_r, added_c = append_rules({"test_before": "after"}, [])
-    assert added_r >= 1 or added_r == 0
-
-
-def test_undo_last_rules():
-    from app.services.subtitle_service import undo_last_rules
-    result = undo_last_rules()
-    assert result is True or result is False
-
-
 def test_remove_fillers(monkeypatch):
     import app.services.subtitle_service as ss
     monkeypatch.setattr(ss, "FILLER_WORDS", {"អ្នកទាំងអស់គ្នាគួរតែ"})

@@ -3,13 +3,12 @@ import re
 from typing import Any, Optional
 
 from app.models.schemas import Segment
-from app.utils.file_utils import read_json_with_lock, write_json_with_lock
+from app.utils.file_utils import read_json_with_lock
 
 MIN_DURATION = 0.060
 ADJUSTMENT_MS = 5
 
 RULES_PATH = os.path.join(os.path.dirname(__file__), "..", "training", "data", "rules.json")
-RULES_BACKUP_PATH = RULES_PATH + ".bak"
 
 
 def _load_rules() -> dict[str, Any]:
@@ -17,14 +16,6 @@ def _load_rules() -> dict[str, Any]:
     if data:
         return data
     return {"word_replacements": {}, "compounds": [], "filler_words": []}
-
-
-def _save_rules(rules: dict) -> None:
-    os.makedirs(os.path.dirname(RULES_PATH), exist_ok=True)
-    if os.path.exists(RULES_PATH):
-        import shutil
-        shutil.copy2(RULES_PATH, RULES_BACKUP_PATH)
-    write_json_with_lock(RULES_PATH, rules)
 
 
 _rules = _load_rules()
@@ -40,35 +31,6 @@ def reload_rules() -> None:
     WORD_REPLACEMENTS = _rules["word_replacements"]
     FILLER_WORDS = set(_rules.get("filler_words", []))
     KHMER_COMPOUNDS = [tuple(c) for c in _rules["compounds"]]
-
-
-def append_rules(new_replacements: dict[str, str], new_compounds: list[tuple[str, str, str]]) -> tuple[int, int]:
-    rules = _load_rules()
-    added_repl = 0
-    added_comp = 0
-    for k, v in new_replacements.items():
-        if k not in rules["word_replacements"]:
-            rules["word_replacements"][k] = v
-            added_repl += 1
-    for c in new_compounds:
-        entry = list(c)
-        if entry not in rules["compounds"]:
-            rules["compounds"].append(entry)
-            added_comp += 1
-    if added_repl or added_comp:
-        _save_rules(rules)
-        reload_rules()
-    return added_repl, added_comp
-
-
-def undo_last_rules() -> bool:
-    if not os.path.exists(RULES_BACKUP_PATH):
-        return False
-    import shutil
-    shutil.copy2(RULES_BACKUP_PATH, RULES_PATH)
-    os.remove(RULES_BACKUP_PATH)
-    reload_rules()
-    return True
 
 
 def _make_ci_lookup() -> dict[str, str]:
