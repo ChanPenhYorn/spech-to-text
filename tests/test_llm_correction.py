@@ -30,6 +30,77 @@ def test_set_corrector_zen():
     set_corrector("zen")
 
 
+def test_parse_segments_json_plain():
+    from app.services.llm_correction import _parse_segments_json
+
+    content = (
+        '{"segments": ['
+        '{"start": 0.0, "end": 3.5, "text": "សួស្តីអ្នកទាំងអស់គ្នា"},'
+        '{"start": 3.5, "end": 6.0, "text": "ថ្ងៃនេះខ្ញុំនឹងបង្ហាញ"}'
+        "]}"
+    )
+    segs = _parse_segments_json(content)
+    assert segs is not None
+    assert len(segs) == 2
+    assert segs[0]["text"] == "សួស្តីអ្នកទាំងអស់គ្នា"
+    assert segs[0]["start"] == 0.0
+    assert segs[0]["end"] == 3.5
+
+
+def test_parse_segments_json_markdown_fence():
+    from app.services.llm_correction import _parse_segments_json
+
+    content = '```json\n{"segments": [{"start": 1.0, "end": 2.0, "text": "Flutter"}]}\n```'
+    segs = _parse_segments_json(content)
+    assert segs is not None
+    assert segs[0]["text"] == "Flutter"
+
+
+def test_parse_segments_json_with_stray_prose():
+    from app.services.llm_correction import _parse_segments_json
+
+    content = 'Here you go: {"segments": [{"start": 0.0, "end": 1.0, "text": "API"}]}'
+    segs = _parse_segments_json(content)
+    assert segs is not None
+    assert segs[0]["text"] == "API"
+
+
+def test_parse_segments_json_ignores_empty_texts():
+    from app.services.llm_correction import _parse_segments_json
+
+    content = '{"segments": [{"start": 0.0, "end": 1.0, "text": "  "}]}'
+    assert _parse_segments_json(content) is None
+
+
+def test_parse_segments_json_invalid_returns_none():
+    from app.services.llm_correction import _parse_segments_json
+
+    assert _parse_segments_json("not json at all") is None
+    assert _parse_segments_json('{"foo": "bar"}') is None
+    assert _parse_segments_json("") is None
+
+
+def test_extract_corrected_text_joins_segments():
+    from app.services.llm_correction import _extract_corrected_text
+
+    content = (
+        '{"segments": ['
+        '{"start": 0.0, "end": 3.5, "text": "សួស្តីអ្នកទាំងអស់គ្នា"},'
+        '{"start": 3.5, "end": 6.0, "text": "ថ្ងៃនេះខ្ញុំនឹងបង្ហាញ"}'
+        "]}"
+    )
+    assert _extract_corrected_text(content) == (
+        "សួស្តីអ្នកទាំងអស់គ្នា ថ្ងៃនេះខ្ញុំនឹងបង្ហាញ"
+    )
+
+
+def test_extract_corrected_text_falls_back_to_raw():
+    from app.services.llm_correction import _extract_corrected_text
+
+    raw = " សួស្តី អ្នក ទាំង អស់ គ្នា "
+    assert _extract_corrected_text(raw) == "សួស្តី អ្នក ទាំង អស់ គ្នា"
+
+
 def test_split_segment_chunks_hard_size_cap_without_separators():
     """Long transcripts chunk even when STT omits all sentence separators."""
     from app.services.llm_correction import _split_segment_chunks, CHUNK_MAX_CHARS

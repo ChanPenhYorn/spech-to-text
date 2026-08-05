@@ -35,6 +35,8 @@ Audio → ffmpeg 16kHz mono WAV → Google STT latest_short (15s chunks, 2s over
 
 There is deliberately **no rule-based post-processing** (no word replacements, no compound tables, no filler lists, no auto-learned rules.json). All text correction is done by the LLM prompt in `CORRECTION_PROMPT` (llm_correction.py), which covers: hallucination deletion, misheard words, compound joining, fragment merging, English loanwords, spelling. The rules system was removed because auto-learned rules corrupted correct AI output (a learned rule replaced real content `អ្នក ទាំងអស់គ្នា` with the `!ByeBye!` STT artifact).
 
+The prompt (based on `text.md`) instructs the LLM to return **JSON-only segments** (`{"segments": [{"start", "end", "text"}]}`). `_extract_corrected_text` parses this (markdown fences/stray prose tolerated) and joins the segment texts; LLM-provided start/end are discarded — real timestamps always come from the raw STT words via `_align_corrected_words`. If the LLM breaks JSON, the raw response is used as-is. The prompt's examples merge Khmer words without spaces; `_align_corrected_words`' merged-word splitting handles that.
+
 ### STT Engine
 
 - **V1** (`transcription.py`): Default. Google STT `latest_short`, chunked at 15s with 2s overlap. Tail-retranscription logic for truncated audio. Accepts optional `progress_callback`.
