@@ -27,7 +27,7 @@ python -m app.run           # same (simple launcher)
 Audio → ffmpeg 16kHz mono WAV → Google STT latest_short (15s chunks, 2s overlap)
   → _merge_subword_tokens() (SentencePiece ▁ prefix merging)
   → overlap dedup (skip words where start < prev_last_end)
-  → process_segments() (timestamp normalization only — NO text rules)
+  → process_segments() (timestamp normalization only — NO text rules; when audio_path is given it also clamps inflated STT word ends to real ffmpeg silencedetect pause boundaries, and words fully inside a pause attach to the pause START so they never land late)
   → LLM correction (llm_correction.py) per sentence-safe chunk
   → _align_corrected_words() (char-level Needleman–Wunsch)
   → word-by-word SRT
@@ -36,6 +36,8 @@ Audio → ffmpeg 16kHz mono WAV → Google STT latest_short (15s chunks, 2s over
 There is deliberately **no rule-based post-processing** (no word replacements, no compound tables, no filler lists, no auto-learned rules.json). All text correction is done by the LLM prompt in `CORRECTION_PROMPT` (llm_correction.py), which covers: hallucination deletion, misheard words, compound joining, fragment merging, English loanwords, spelling. The rules system was removed because auto-learned rules corrupted correct AI output (a learned rule replaced real content `អ្នក ទាំងអស់គ្នា` with the `!ByeBye!` STT artifact).
 
 The prompt (based on `text.md`) instructs the LLM to return **JSON-only segments** (`{"segments": [{"start", "end", "text"}]}`). `_extract_corrected_text` parses this (markdown fences/stray prose tolerated) and joins the segment texts; LLM-provided start/end are discarded — real timestamps always come from the raw STT words via `_align_corrected_words`. If the LLM breaks JSON, the raw response is used as-is. The prompt's examples merge Khmer words without spaces; `_align_corrected_words`' merged-word splitting handles that.
+
+`_safe_correct_chunk` guards each chunk against **degenerate LLM stubs**: if the corrected chunk returns under half the input length, the raw chunk is kept instead so a stub response (e.g. 3 chars) can never silently truncate the transcript.
 
 ### STT Engine
 

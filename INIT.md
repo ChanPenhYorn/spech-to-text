@@ -24,7 +24,7 @@ Audio (.m4a/.mp3/.wav/.ogg)
 | `app/bot/handlers.py` | Telegram handlers: /start, /stats, /v1, /correct |
 | `app/services/transcription.py` | V1 engine: Google STT latest_short, chunking, overlap dedup |
 | `app/services/subtitle_service.py` | V1 raw → text/SRT; LLM-corrected text → word-by-word SRT (`_char_align` + `_align_corrected_words`) |
-| `app/services/word_timestamp_processor.py` | Timestamp normalization only (clamps negative durations) |
+| `app/services/word_timestamp_processor.py` | Timestamp normalization only (clamps negative durations; clamps inflated word ends to real silencedetect pauses when audio_path given; words fully inside a pause attach to the pause START) |
 | `app/services/llm_correction.py` | The single correction stage (Qwen → OpenCode Zen cascade) |
 | `app/services/usage_service.py` | Per-user transcription counts (`app/training/data/usage.json`) |
 

@@ -327,6 +327,21 @@ def _correct_via_cascade(text: str) -> str:
     return text
 
 
+def _safe_correct_chunk(text: str) -> str:
+    """Correct a single chunk, falling back to the raw text when the LLM
+    returns a degenerate/stub response that drops most of the content.
+    Prevents silent transcript truncation (a chunk that legitimately
+    shrinks by removing hallucination artifacts still keeps >= half)."""
+    corrected = _correct_via_cascade(text)
+    if len(text) >= 30 and len(corrected) < len(text) * 0.5:
+        logger.warning(
+            "Chunk correction dropped content (%d -> %d chars), keeping raw chunk",
+            len(text), len(corrected),
+        )
+        return text
+    return corrected
+
+
 def set_corrector(fn_name: str) -> None:
     if fn_name == "zen":
         _CORRECTOR_CASCADE[:] = [_correct_with_opencode_zen]
@@ -349,7 +364,7 @@ def correct_text(text: str) -> str:
     logger.info("Chunked correction: %d chunks, %d chars", len(chunks), len(text))
     workers = min(CHUNK_MAX_WORKERS, len(chunks))
     with ThreadPoolExecutor(max_workers=workers) as executor:
-        results = list(executor.map(_correct_via_cascade, chunks))
+        results = list(executor.map(_safe_correct_chunk, chunks))
 
     joined = "".join(results)
     if len(joined) < len(text) * 0.5:
@@ -425,5 +440,5 @@ def correct_segments(segments: list) -> list[tuple[str, list]]:
     logger.info("Chunked correction: %d chunks, %d chars", len(chunks), len(full_text))
     workers = min(CHUNK_MAX_WORKERS, len(chunks))
     with ThreadPoolExecutor(max_workers=workers) as executor:
-        corrected_texts = list(executor.map(_correct_via_cascade, texts))
+        corrected_texts = list(executor.map(_safe_correct_chunk, texts))
     return list(zip(corrected_texts, chunks))

@@ -143,3 +143,49 @@ def test_split_segment_chunks_keeps_lone_separator_with_previous_chunk():
     chunks = _split_segment_chunks(segs)
     assert segs[-1] in chunks[-1], "lone separator must join the previous chunk"
     assert [segs[-1]] not in chunks, "separator must never form its own chunk"
+
+
+def test_safe_correct_chunk_keeps_corrected_when_reasonable(monkeypatch):
+    from app.services.llm_correction import _safe_correct_chunk
+
+    monkeypatch.setattr(
+        "app.services.llm_correction._correct_via_cascade",
+        lambda t: "សួស្តីអ្នកទាំងអស់គ្នា" + t[:80],
+    )
+    text = "ពាក្យ" * 40
+    out = _safe_correct_chunk(text)
+    assert out.startswith("សួស្តីអ្នកទាំងអស់គ្នា")
+
+
+def test_safe_correct_chunk_falls_back_to_raw_on_stub(monkeypatch):
+    """An LLM stub response (e.g. 3 chars) must NOT replace the chunk."""
+    from app.services.llm_correction import _safe_correct_chunk
+
+    monkeypatch.setattr(
+        "app.services.llm_correction._correct_via_cascade",
+        lambda t: "។",
+    )
+    text = "ពាក្យ" * 40
+    assert _safe_correct_chunk(text) == text
+
+
+def test_safe_correct_chunk_keeps_raw_when_cascade_returns_original(monkeypatch):
+    from app.services.llm_correction import _safe_correct_chunk
+
+    monkeypatch.setattr(
+        "app.services.llm_correction._correct_via_cascade",
+        lambda t: t,
+    )
+    text = "ពាក្យ" * 40
+    assert _safe_correct_chunk(text) == text
+
+
+def test_safe_correct_chunk_short_input_never_guarded(monkeypatch):
+    """Tiny chunks (separators etc.) pass through unmodified."""
+    from app.services.llm_correction import _safe_correct_chunk
+
+    monkeypatch.setattr(
+        "app.services.llm_correction._correct_via_cascade",
+        lambda t: "។",
+    )
+    assert _safe_correct_chunk("។") == "។"
