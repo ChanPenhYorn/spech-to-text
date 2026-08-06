@@ -101,6 +101,15 @@ def test_extract_corrected_text_falls_back_to_raw():
     assert _extract_corrected_text(raw) == "សួស្តី អ្នក ទាំង អស់ គ្នា"
 
 
+def test_extract_corrected_text_strips_markdown_fence():
+    from app.services.llm_correction import _extract_corrected_text
+
+    content = '```text\nសួស្តីអ្នកទាំងអស់គ្នា ថ្ងៃនេះ\n```'
+    assert _extract_corrected_text(content) == (
+        "សួស្តីអ្នកទាំងអស់គ្នា ថ្ងៃនេះ"
+    )
+
+
 def test_split_segment_chunks_hard_size_cap_without_separators():
     """Long transcripts chunk even when STT omits all sentence separators."""
     from app.services.llm_correction import _split_segment_chunks, CHUNK_MAX_CHARS

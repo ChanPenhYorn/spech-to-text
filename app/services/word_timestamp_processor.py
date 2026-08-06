@@ -31,10 +31,16 @@ def _normalize_word_timestamps(words: list[dict[str, Any]]) -> list[dict[str, An
         if end < start:
             end = start
 
+        # Unpadded real end: the next word's floor must track actual STT
+        # timing, not the MIN_DURATION padding added below -- otherwise a
+        # run of legitimately short words (fast speech) compounds an
+        # ever-growing artificial delay into every later timestamp.
+        real_end = end
+
         if end - start < MIN_DURATION:
             end = start + MIN_DURATION
 
-        prev_end = end
+        prev_end = real_end
 
         out = dict(w)
         out["start"] = start

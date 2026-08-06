@@ -234,6 +234,49 @@ def _transcribe_chunk(audio_path: str, time_offset: float, token: str) -> tuple[
     return segments, detected_lang, chunk_duration
 
 
+def _merge_chunk_segments(
+    all_segments: list[Segment],
+    segs: list[Segment],
+    prev_last_end: float,
+    chunk_start: float,
+    is_first: bool,
+) -> float:
+    """Merge one chunk's STT word segments into all_segments and return
+    the next chunk's overlap-dedup threshold.
+
+    Bug this fixes: Google STT tiles word boundaries continuously, so the
+    last word of a chunk can have its end inflated past the chunk's
+    official boundary (chunk_start + CHUNK_DURATION) into trailing
+    silence. If that inflated end became the dedup threshold, the next
+    chunk would drop its first real words (start < inflated end) even
+    though they lie outside the intended CHUNK_OVERLAP window — silent
+    word loss at every seam on long audio. Clamping the threshold to the
+    official boundary keeps dedup bounded by the intended overlap.
+
+    That same clamp opens a narrower gap: a word starting at or after the
+    official boundary but still inside the current chunk's own trailing
+    CHUNK_OVERLAP window can be reported by both this chunk (whose audio
+    extends past the boundary) and the next chunk (whose audio starts
+    before it) with an identical (start, text) pair, since the `>=
+    prev_last_end` filter no longer excludes it. Guard against that exact
+    repeat directly instead of only bounding by the threshold."""
+    if not is_first:
+        segs = [s for s in segs if s.start >= prev_last_end]
+        if segs and all_segments:
+            tail = {
+                (round(s.start, 3), s.text)
+                for s in all_segments[-min(len(all_segments), 8) :]
+            }
+            segs = [s for s in segs if (round(s.start, 3), s.text) not in tail]
+    all_segments.extend(segs)
+    if segs:
+        prev_last_end = max(
+            prev_last_end,
+            min(segs[-1].end, chunk_start + CHUNK_DURATION),
+        )
+    return prev_last_end
+
+
 def transcribe(audio_path: str, progress_callback: Optional[Callable[[int, int], None]] = None) -> TranscriptionResult:
     duration = _get_duration(audio_path)
 
@@ -258,16 +301,12 @@ def transcribe(audio_path: str, progress_callback: Optional[Callable[[int, int],
             if progress_callback:
                 progress_callback(i + 1, total_chunks)
             segs, lang, chunk_dur = _transcribe_chunk(chunk_path, actual_start, token)
-            if i > 0:
-                segs = [s for s in segs if s.start >= prev_last_end]
-            all_segments.extend(segs)
+            prev_last_end = _merge_chunk_segments(
+                all_segments, segs, prev_last_end, chunk_start, is_first=(i == 0)
+            )
             if lang != "km":
                 detected_lang = lang
-            if segs:
-                last_end = segs[-1].end
-                prev_last_end = max(prev_last_end, last_end)
-                if last_end > total_duration:
-                    total_duration = last_end
+            total_duration = max(total_duration, prev_last_end)
             logger.info("Chunk %d/%d done: %d segments", i + 1, len(temp_chunks), len(segs))
 
         result = TranscriptionResult(
