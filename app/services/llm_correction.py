@@ -28,12 +28,16 @@ Rules:
 3. Fix incorrect ASR substitutions:
    - បង្ការសហប្រជាជាតិ → អង្គការសហប្រជាជាតិ
    - ពណ៌ថៃ → ភាគីថៃ (when context indicates)
+   - រ៉ូ → អឺរ៉ូ (euro)
+   - អឺរ៉ូប → អឺរ៉ុប (សហភាពអឺរ៉ុប, European Union)
+   - បន្ទឹង → តឹងរ៉ឹង (when context indicates, e.g. ច្បាប់តឹងរ៉ឹង)
 4. Remove speaker filler words when they are not part of the meaning:
    - អ្នកទាំងអស់គ្នា (when randomly inserted)
    - អញ្ចឹង
    - ហ្នឹង
    - ហើយ
    - តែ (when repeated as connector)
+   - អ្នកនាង → អ្នកទាំងអស់គ្នា (when used as audience address)
 5. Remove hesitation repetitions:
    - "ចេញមុខ… មុខ ការពារ" → "ចេញមុខការពារ"
    - "ផងដែរ។ ដែរ។" → "ផងដែរ។"
@@ -45,7 +49,12 @@ Rules:
 8. Never output ASR artifacts like "ចែមលេខ", "ពណ៌ថៃ", "ដែលទេ" unless they have clear meaning.
 9. Preserve speaker style and casual presenter tone.
 10. Keep names, organizations, countries accurate.
-11. If Khmer and English are mixed, keep English words correctly.
+11. If Khmer and English are mixed, keep English words correctly. Restore well-known tech terms when STT wrote them in Khmer transliteration:
+   - ឆាតជីវិធី → ChatGPT
+   - ចូវមីណាយ → Gemini
+   - ឌីផេក → DeepFake
+   - អេអាយ → AI
+   - អេអាយអែក → AI Act (when context indicates)
 12. Do not summarize. Only correct transcription.
 
 Output only the corrected Khmer transcript.
