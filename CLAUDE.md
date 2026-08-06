@@ -46,9 +46,11 @@ The prompt (based on `text.md`) instructs the LLM to return **JSON-only segments
 ### SRT Generation (subtitle_service.py)
 
 - `_char_align`: global character-level Needleman–Wunsch alignment (GAP=-2, MATCH=2, MISMATCH=-1). Greedy substring matching was removed — it desynced on any rewritten word and emitted garbage fragments with wrong timestamps.
+- **Corrected text is ground truth.** `_pair_sentences_to_tokens` runs one global char alignment per chunk (`_char_align` over `_normalize_khmer_variants`-normalized text); every corrected sentence is emitted verbatim and raw words only supply timestamps — raw words are never re-emitted. Sentences with no raw anchors take the gap between their neighbors' spans; regions then expand into unclaimed raw words. This replaced the old 1-raw-group→1-corrected-sentence greedy pairing, which silently dropped any corrected sentence sharing a raw group with another (Google STT merges several sentences into one punctuation-free group) and could inject raw words via the low-confidence raw fallback.
 - `_align_corrected_words`: one SRT entry per space-delimited corrected word, timestamps interpolated from the raw words it aligns to. Merged fragment words ('ក ុំ ភ្ល' → 'កុំភ្លេច') stay one entry.
 - **Merged-word splitting**: when the LLM merges several complete words into one unspaced string, the entry is split back into per-word entries — but only at raw-word boundaries where the second word matches the corrected text verbatim, is contiguous, and both adjacent raw words are phonologically complete (`_is_complete_word`). Reworded stretches stay merged; fragments never leak.
 - `corrected_chunks_to_srt`: runs the alignment per correction chunk so one bad chunk can't desync the rest.
+- `normalize_timestamps`: clamps negative durations and enforces MIN_DURATION (60ms) per entry. Only zero-length/inverted spans (duplicate copies, STT words sharing a span) advance the next word's floor — genuinely-short words' padding must not compound into transcript-wide drift.
 
 ### LLM Correction (llm_correction.py)
 
@@ -92,7 +94,7 @@ Settings are loaded once at import time via a frozen `Settings` dataclass in `ap
 - **AI-only correction** — no rules.json, no auto-learn, no local rule pipeline. Learned rules destroyed correct AI output; the LLM prompt now owns all correction.
 - **No loudnorm filter** in ffmpeg conversion — it caused quality regressions
 - `speechContexts` with boost=10 hints Google STT toward common Khmer words and English tech terms
-- **Word-by-word SRT from LLM text**: alignment-based timestamps; entries never contain alignment garbage; merged LLM words are split only where provably safe
+- **Word-by-word SRT from LLM text**: SRT text equals the corrected message exactly (whitespace-insensitive); timestamps come from raw-word alignment; merged LLM words are split only where provably safe
 - **Auth token**: uses actual `credentials.expiry` with 5-min safety margin; falls back to cached token on refresh failure
 - **Temp cleanup**: old temp files (>1hr) cleaned on bot startup via `file_utils.cleanup_old_temp_files()`
 

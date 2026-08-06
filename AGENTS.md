@@ -32,7 +32,7 @@ No linter, formatter, typechecker, or CI exists — there is nothing to run afte
 
 - `app/main.py` — bot entrypoint + command registration (python-telegram-bot v22)
 - `app/bot/handlers.py` — `/start` `/stats` `/v1` `/correct`
-- `app/services/subtitle_service.py` — V1 raw → `segments_to_text`/`segments_to_srt`, and LLM-corrected text → word-by-word SRT (`_char_align` Needleman–Wunsch + `_align_corrected_words` with merged-word splitting)
+- `app/services/subtitle_service.py` — V1 raw → `segments_to_text`/`segments_to_srt`, and LLM-corrected text → word-by-word SRT (`_char_align` Needleman–Wunsch + `_pair_sentences_to_tokens` + `_align_corrected_words` with merged-word splitting). Corrected text is ground truth: every corrected sentence is emitted verbatim and raw words only supply timestamps (never re-emitted) — the SRT text must equal the corrected message exactly.
 - `app/services/transcription.py` (V1, default) — Google STT `latest_short`, 15s chunks, 2s overlap, subword token merging, overlap dedup, tail retranscription
 - `app/services/llm_correction.py` — the single correction stage
 - `app/services/usage_service.py` — per-user transcription counts in `app/training/data/usage.json`
