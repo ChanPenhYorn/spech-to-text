@@ -7,10 +7,21 @@ from telegram.ext import ContextTypes
 
 from app.bot.responses import (
     WELCOME_MESSAGE,
+    NO_AUDIO_MESSAGE,
+    UNSUPPORTED_FILE_MESSAGE,
+    USAGE_LIMIT_MESSAGE,
+    STATS_HEADER,
+    ENGINE_SWITCHED_MESSAGE,
     PROCESSING_MESSAGE,
+    PROGRESS_TEMPLATE,
     CORRECTING_MESSAGE,
     CORRECTION_DONE_MESSAGE,
     CORRECTION_NO_CHANGE_MESSAGE,
+    CORRECTION_NO_PREVIOUS_MESSAGE,
+    CORRECTION_UNCHANGED_LABEL,
+    CORRECTION_RESULT_LABEL,
+    ORIGINAL_TEXT_LABEL,
+    TEXT_LABEL,
     TRANSCRIPTION_DONE,
     TRANSCRIPTION_HEADER,
     LANGUAGE_LABEL,
@@ -21,6 +32,8 @@ from app.bot.responses import (
     TIME_SECONDS,
     USAGE_LABEL,
     BOT_TECH,
+    ERROR_PREFIX,
+    ERROR_LABEL,
 )
 from app.services import transcription as transcription_v1
 from app.services.file_service import is_supported, download_audio
@@ -40,7 +53,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     user = update.effective_user
     logger.info("User %s (%s) started the bot", user.id, user.full_name)
     engine = context.user_data.get("engine", "v1")
-    engine_label = {"v1": "V1 (Google STT)"}.get(engine, engine)
+    engine_label = {"v1": "V1 Google STT standard"}.get(engine, engine)
     await update.message.reply_text(
         f"{WELCOME_MESSAGE}\n\n"
         f"Engine: {engine_label}\n"
@@ -54,20 +67,20 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         engine = context.user_data.get("engine", "v1")
         engine_label = {"v1": "Google STT"}.get(engine, engine)
         msg = (
-            f"📊 Bot Statistics\n\n"
+            f"{STATS_HEADER}\n"
             f"Engine: {engine_label}\n"
             f"Correction: AI (LLM) — auto on"
         )
         await update.message.reply_text(msg)
     except Exception as e:
         logger.error("stats_command failed: %s", e, exc_info=True)
-        await update.message.reply_text(f"❌ Error: {str(e)[:200]}")
+        await update.message.reply_text(f"{ERROR_LABEL} {str(e)[:200]}")
 
 
 async def v1_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     context.user_data["engine"] = "v1"
     logger.info("User %s switched to V1 engine", update.effective_user.id)
-    await update.message.reply_text("Switched to Google STT V1 (standard).")
+    await update.message.reply_text(ENGINE_SWITCHED_MESSAGE)
 
 
 async def handle_audio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -76,19 +89,19 @@ async def handle_audio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     audio = message.audio or message.voice or message.document
     if not audio:
-        await message.reply_text("សូមផ្ញើឯកសារសំឡេង (.m4a, .mp3, .wav, .ogg)")
+        await message.reply_text(NO_AUDIO_MESSAGE)
         return
 
     file_name = getattr(audio, "file_name", None) or f"{audio.file_id}.m4a"
 
     if not is_supported(file_name):
-        await message.reply_text("ប្រភេទឯកសារមិនគាំទ្រ។ សូមផ្ញើ .m4a, .mp3, .wav, .ogg")
+        await message.reply_text(UNSUPPORTED_FILE_MESSAGE)
         return
 
     logger.info("User %s sent audio: %s", user.id, file_name)
 
     if not can_transcribe(user.id):
-        await message.reply_text("⚠️ You have reached your usage limit. Contact admin to reset.")
+        await message.reply_text(USAGE_LIMIT_MESSAGE)
         return
 
     temp_audio = None
@@ -115,7 +128,10 @@ async def handle_audio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             def _cb(current: int, total: int) -> None:
                 try:
                     asyncio.run_coroutine_threadsafe(
-                        _msg.edit_text(f"{PROCESSING_MESSAGE}\nProcessing chunk {current}/{total}..."),
+                        _msg.edit_text(
+                            f"{PROCESSING_MESSAGE}\n"
+                            f"{PROGRESS_TEMPLATE.format(current=current, total=total)}"
+                        ),
                         _loop,
                     )
                 except Exception:
@@ -231,19 +247,19 @@ async def handle_audio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     except ValueError as e:
         logger.error("Audio processing ValueError for user %s: %s", user.id, e, exc_info=True)
-        await message.reply_text(f"ដំណើរការបរាជ័យ: Invalid audio or transcription data — {e}")
+        await message.reply_text(f"{ERROR_PREFIX} Invalid audio or transcription data — {e}")
     except RuntimeError as e:
         logger.error("Audio processing RuntimeError for user %s: %s", user.id, e, exc_info=True)
-        await message.reply_text(f"ដំណើរការបរាជ័យ: System error — {e}")
+        await message.reply_text(f"{ERROR_PREFIX} System error — {e}")
     except ConnectionError as e:
         logger.error("Audio processing connection error for user %s: %s", user.id, e, exc_info=True)
-        await message.reply_text("ដំណើរការបរាជ័យ: Network connection to STT service lost. Please try again.")
+        await message.reply_text(f"{ERROR_PREFIX} Network connection to STT service lost. Please try again.")
     except OSError as e:
         logger.error("Audio processing OSError for user %s: %s", user.id, e, exc_info=True)
-        await message.reply_text(f"ដំណើរការបរាជ័យ: File I/O error — {e}")
+        await message.reply_text(f"{ERROR_PREFIX} File I/O error — {e}")
     except Exception as e:
         logger.error("Error processing audio for user %s: %s", user.id, str(e), exc_info=True)
-        await message.reply_text(f"ដំណើរការបរាជ័យ: {str(e)}")
+        await message.reply_text(f"{ERROR_PREFIX} {str(e)}")
 
     finally:
         if temp_audio:
@@ -257,24 +273,27 @@ async def correct_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     try:
         last_stt = context.user_data.get("last_stt")
         if not last_stt:
-            await update.message.reply_text("No previous transcription found. Send an audio file first.")
+            await update.message.reply_text(CORRECTION_NO_PREVIOUS_MESSAGE)
             return
 
-        processing_msg = await update.message.reply_text("🔄 Running LLM correction...")
+        processing_msg = await update.message.reply_text(CORRECTING_MESSAGE)
 
         loop = asyncio.get_event_loop()
         corrected = await loop.run_in_executor(None, correct_text, last_stt)
 
         if corrected == last_stt:
-            await processing_msg.edit_text(f"📝 LLM correction unchanged:\n{corrected}")
+            await processing_msg.edit_text(
+                f"{CORRECTION_UNCHANGED_LABEL}\n\n"
+                f"{TEXT_LABEL}\n{corrected}"
+            )
         else:
             await processing_msg.edit_text(
-                f"✏️ LLM Corrected:\n{corrected}\n\n"
-                f"📝 Original STT:\n{last_stt}"
+                f"{CORRECTION_RESULT_LABEL}\n{corrected}\n\n"
+                f"{ORIGINAL_TEXT_LABEL}\n{last_stt}"
             )
 
         context.user_data["last_stt"] = corrected
 
     except Exception as e:
         logger.error("correct_command failed: %s", e, exc_info=True)
-        await update.message.reply_text(f"❌ Error: {str(e)[:200]}")
+        await update.message.reply_text(f"{ERROR_LABEL} {str(e)[:200]}")
