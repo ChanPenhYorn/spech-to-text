@@ -1,0 +1,35 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python3 *)",
+      "Bash(python *)",
+      "Bash(pkill -f \"python -m app.main\")",
+      "Bash(kill 20614 39652 50681 50657)",
+      "Bash(kill -9 20614 39652 50681)",
+      "Bash(git checkout *)",
+      "Bash(git stash *)",
+      "Bash(git rm *)",
+      "Bash(git add *)",
+      "Bash(git commit -m 'All 13 enhancements: rules JSON, V3 Whisper fix, usage tracking, graceful restart, LLM correction wiring, SRT grouping, auth token safety, pair dedup, temp cleanup, /stats, /correct, /undo, case-insensitive matching, progress updates, admin users *)",
+      "Bash(git push *)",
+      "Bash(git commit *)",
+      "Bash(kill 61472 76608 79324 75491 16640)",
+      "Bash(kill -9 16640)",
+      "Bash(kill -9 2781 1333)",
+      "Bash(kill -9 1335)",
+      "Bash(kill 21735)",
+      "Bash(ps -o pid,etime,%cpu,%mem,command -p 32444)",
+      "Bash(ps -o pid,etime,%cpu -p 32444)",
+      "Bash(kill -9 32444)",
+      "Bash(kill 47707)",
+      "Bash(kill -9 47707)",
+      "Bash(kill -9 68169)",
+      "Bash(kill 36715)",
+      "Bash(kill -9 36715)",
+      "Bash(kill -9 56836)",
+      "Bash(kill -9 93131)",
+      "Bash(ps -o lstart,pid,command -p 4893)",
+      "Bash(ps -o lstart,pid -p 9892)"
+    ]
+  }
+}
